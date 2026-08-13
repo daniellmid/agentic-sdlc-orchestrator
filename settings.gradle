@@ -1,0 +1,4 @@
+rootProject.name = 'agentic-sdlc-orchestrator'
+
+include 'orchestrator'
+include 'target-app'

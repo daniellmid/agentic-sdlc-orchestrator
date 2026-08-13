@@ -1,0 +1,243 @@
+# Executable policy guardrails.
+#
+# Loaded as DATA by PolicyEngine and evaluated at node exit gates.
+# Adding a rule must never require a code change — that is the point.
+#
+# severity:
+#   BLOCK            -> node fails, retry policy applies, then rollback
+#   REQUIRE_APPROVAL -> run parks in AWAITING_APPROVAL, human decides
+#   WARN             -> logged to journal, execution continues
+#
+# Every evaluation emits an audit event. Violations emit POLICY_VIOLATION
+# with the ruleId, so the journal answers "why was this blocked" without
+# reading source.
+
+version: 1
+
+categories:
+  - id: SECURITY
+    description: Prevents generated code from introducing security defects.
+  - id: CHANGE_CONTROL
+    description: Forces human ownership of high-impact or irreversible changes.
+  - id: ENGINEERING_STANDARDS
+    description: >
+      Organizational conventions expressed as machine-checkable rules.
+      Mirrors CLAUDE.md. Guidance shapes generation; these rules verify it.
+
+rules:
+
+  # ---------- SECURITY ----------
+
+  - id: SEC-001
+    category: SECURITY
+    description: No hardcoded credentials in generated source.
+    appliesTo: [IMPLEMENTATION]
+    scope: "**/*.java"
+    type: REGEX_DENY
+    pattern: "(?i)(password|secret|api[_-]?key|token)\\s*=\\s*\"[^\"]{4,}\""
+    severity: BLOCK
+    remediation: "Read from an environment variable or injected configuration."
+
+  - id: SEC-002
+    category: SECURITY
+    description: Credentials and PII must never be logged.
+    appliesTo: [IMPLEMENTATION]
+    scope: "**/*.java"
+    type: REGEX_DENY
+    pattern: "(?i)log\\.(info|debug|trace)\\([^)]*(password|token|secret|ssn|authorization)"
+    severity: BLOCK
+    remediation: "Remove the field from the log statement or mask it."
+
+  - id: SEC-003
+    category: SECURITY
+    description: >
+      Inbound URLs are untrusted. The shortener must reject non-http(s) schemes
+      to prevent stored XSS and local file access via redirect.
+    appliesTo: [IMPLEMENTATION]
+    scope: "**/target-app/**/model/**"
+    type: REGEX_REQUIRE
+    pattern: "@Pattern"
+    severity: BLOCK
+    remediation: "Add a scheme allowlist @Pattern constraint to the request DTO."
+
+  # ---------- CHANGE CONTROL ----------
+
+  - id: CHG-001
+    category: CHANGE_CONTROL
+    description: Schema or migration changes require human approval.
+    appliesTo: [IMPLEMENTATION]
+    scope: "**/{schema,migration,entity}/**"
+    type: PATH_TOUCHED
+    severity: REQUIRE_APPROVAL
+    remediation: "Human reviews the schema delta before implementation proceeds."
+
+  - id: CHG-002
+    category: CHANGE_CONTROL
+    description: >
+      Agents may not write outside target-app/. The orchestrator does not
+      modify itself.
+    appliesTo: [IMPLEMENTATION, TEST]
+    scope: "**"
+    type: PATH_DENY
+    pattern: "^(?!target-app/).*"
+    severity: BLOCK
+    remediation: "Constrain the agent's output path to target-app/."
+
+  - id: CHG-003
+    category: CHANGE_CONTROL
+    description: >
+      Removing or weakening an existing test is a high-impact change.
+    appliesTo: [TEST]
+    scope: "**/test/**"
+    type: DELETION_DETECTED
+    severity: REQUIRE_APPROVAL
+    remediation: "Human confirms the test is genuinely obsolete."
+
+  # ---------- ENGINEERING STANDARDS ----------
+
+  - id: CONV-001
+    category: ENGINEERING_STANDARDS
+    description: Constructor injection only. No field-level @Autowired.
+    appliesTo: [IMPLEMENTATION]
+    scope: "**/target-app/**/*.java"
+    type: REGEX_DENY
+    pattern: "@Autowired\\s+(private|protected|public)"
+    severity: BLOCK
+    remediation: "Convert to a final field set by the constructor."
+
+  - id: CONV-002
+    category: ENGINEERING_STANDARDS
+    description: >
+      No HTTP concerns in the service layer. Services throw
+      ApplicationException; only controllers speak HTTP.
+    appliesTo: [IMPLEMENTATION]
+    scope: "**/target-app/**/service/**"
+    type: REGEX_DENY
+    pattern: "ResponseEntity|HttpStatus|HttpServletRequest"
+    severity: BLOCK
+    remediation: "Throw ApplicationException and let the global handler map it."
+
+  - id: CONV-003
+    category: ENGINEERING_STANDARDS
+    description: >
+      No business logic in controllers. Controllers delegate to a service.
+    appliesTo: [IMPLEMENTATION]
+    scope: "**/target-app/**/controller/**"
+    type: REGEX_DENY
+    pattern: "(repository\\.|new\\s+\\w+Service\\()"
+    severity: BLOCK
+    remediation: "Move the logic into the service layer."
+
+  - id: CONV-004
+    category: ENGINEERING_STANDARDS
+    description: >
+      Test methods follow methodName_stateUnderTest_expectedBehavior.
+    appliesTo: [TEST]
+    scope: "**/test/**/*.java"
+    type: REGEX_REQUIRE_ALL
+    pattern: "(?m)^\\s*(public\\s+)?void\\s+\\w+_\\w+_\\w+\\s*\\("
+    severity: BLOCK
+    remediation: "Rename test methods to the three-part convention."
+
+  - id: CONV-005
+    category: ENGINEERING_STANDARDS
+    description: >
+      Line coverage must meet the threshold. Measured by Jacoco, enforced here.
+      Gradle produces the report; this rule decides. Enforcement stays in the
+      governance layer rather than the build tool.
+    appliesTo: [TEST]
+    scope: "**/test/**"
+    type: COVERAGE_MIN
+    threshold: 0.80
+    reportPath: "{module}/build/reports/jacoco/test/jacocoTestReport.xml"
+    counter: LINE
+    onReportMissing: BLOCK
+    severity: BLOCK
+    remediation: >
+      Run the test task to produce the report, or generate the missing tests.
+      A missing report is a BLOCK, never a silent pass.
+
+  - id: CONV-006
+    category: ENGINEERING_STANDARDS
+    description: >
+      Out-of-scope dependencies must not be introduced. See CLAUDE.md.
+    appliesTo: [IMPLEMENTATION]
+    scope: "**/build.gradle"
+    type: REGEX_DENY
+    pattern: "(mapstruct|thymeleaf|webflux|flyway|liquibase|poi|keyvault|spring-cloud-config)"
+    severity: REQUIRE_APPROVAL
+    remediation: "Justify the dependency to a human before it enters the build."
+
+  # ---------- ARCHITECTURE INVARIANT ----------
+
+  - id: ARCH-001
+    category: ENGINEERING_STANDARDS
+    description: >
+      The audit journal is append-only. No code may rewrite or truncate it.
+    appliesTo: [IMPLEMENTATION]
+    scope: "**/orchestrator/**/journal/**"
+    type: REGEX_DENY
+    pattern: "(TRUNCATE_EXISTING|\\.delete\\(\\)|StandardOpenOption\\.WRITE(?!.*APPEND))"
+    severity: BLOCK
+    remediation: "Open the journal with CREATE + APPEND only."
+
+  # ---------- SECURITY: product-specific (added after threat review) ----------
+
+  - id: SEC-004
+    category: SECURITY
+    description: >
+      SSRF prevention. A URL shortener is an SSRF delivery mechanism by
+      construction. Destination validation must reject loopback, RFC1918
+      private ranges, link-local (169.254.0.0/16), and internal TLDs.
+      Validation must run against the RESOLVED IP, not the hostname string,
+      or DNS rebinding defeats it.
+    appliesTo: [IMPLEMENTATION]
+    scope: "**/target-app/**/service/**"
+    type: REGEX_REQUIRE
+    pattern: "(DestinationValidator|isPrivateAddress|SsrfGuard)"
+    severity: BLOCK
+    remediation: >
+      Add a destination validator invoked before any URL is persisted.
+      Deny-by-default on resolved address ranges.
+
+  - id: SEC-005
+    category: SECURITY
+    description: >
+      Short codes must not be enumerable. Sequential counters encoded to
+      Base62 let an attacker walk every link in the system (IDOR).
+    appliesTo: [IMPLEMENTATION]
+    scope: "**/target-app/**/service/**"
+    type: REGEX_DENY
+    pattern: "(counter\\+\\+|sequence\\.next|AtomicLong.*incrementAndGet.*encode)"
+    severity: BLOCK
+    remediation: >
+      Generate codes from SecureRandom with a collision-retry loop.
+
+  - id: SEC-006
+    category: SECURITY
+    description: >
+      Prompt injection boundary. Requirement text is untrusted input that
+      reaches an LLM whose output becomes executable code. It must be
+      delimited and marked untrusted before the call, never concatenated
+      directly into the system prompt.
+    appliesTo: [REQUIREMENTS, ARCHITECTURE, IMPLEMENTATION]
+    scope: "**/orchestrator/**/llm/**"
+    type: REGEX_REQUIRE
+    pattern: "(sanitize|UNTRUSTED_INPUT|delimitUserContent)"
+    severity: BLOCK
+    remediation: >
+      Wrap requirement text in explicit untrusted-content delimiters and
+      keep it in the user turn. Never interpolate into the system prompt.
+
+  - id: SEC-007
+    category: SECURITY
+    description: >
+      Unauthenticated write endpoints require rate limiting.
+    appliesTo: [IMPLEMENTATION]
+    scope: "**/target-app/**/controller/**"
+    type: REGEX_REQUIRE
+    pattern: "(RateLimit|Bucket|@Throttle)"
+    severity: WARN
+    remediation: >
+      Add a per-IP token bucket on POST /api/shorten, or record as an
+      accepted prototype risk in SECURITY_REVIEW.md.

@@ -1,0 +1,24 @@
+# build
+build/
+.gradle/
+bin/
+out/
+
+# ide
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+
+# secrets — never commit
+.env
+gradle.properties
+**/application-local.properties
+
+# llm cache: commit sanitized responses only, never raw request bodies
+cache/raw/
+
+# os
+.DS_Store
