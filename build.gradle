@@ -44,15 +44,13 @@ subprojects {
             csv.required = false
         }
         // exclude generated boilerplate that would skew the ratio
-        afterEvaluate {
-            classDirectories.setFrom(files(classDirectories.files.collect {
-                fileTree(dir: it, exclude: [
-                    '**/*Application.class',
-                    '**/config/**',
-                    '**/constants/**',
-                    '**/cli/Main.class'
-                ])
-            }))
-        }
+        classDirectories.setFrom(files(sourceSets.main.output.classesDirs.collect {
+            fileTree(dir: it, exclude: [
+                '**/*Application.class',
+                '**/config/**',
+                '**/constants/**',
+                '**/cli/Main.class'
+            ])
+        }))
     }
 }
