@@ -15,6 +15,9 @@ import com.assessment.orchestrator.journal.EventType;
 import com.assessment.orchestrator.journal.JournalReader;
 import com.assessment.orchestrator.journal.JournalWriter;
 import com.assessment.orchestrator.journal.StateFolder;
+import com.assessment.orchestrator.policy.PolicyEngine;
+import com.assessment.orchestrator.policy.PolicyViolation;
+import com.assessment.orchestrator.policy.Severity;
 import com.assessment.orchestrator.state.Artifact;
 import com.assessment.orchestrator.state.Decision;
 import com.assessment.orchestrator.state.NodeExecution;
@@ -45,9 +48,13 @@ import java.util.concurrent.Future;
  * {@code RETRY_SCHEDULED} before backing off, {@code ROLLBACK_STARTED} before
  * discarding a failed attempt's output, {@code SAFE_STOP} before returning.
  *
- * <p>{@code policyEngine.evaluate(result)} from the §3 pseudocode is not
- * called here — {@code policy/} is out of scope for this build. Pass/fail is
- * decided by exit gates alone; policy integration is deferred.
+ * <p>After each attempt, {@link PolicyEngine#evaluate} runs against the
+ * agent's result. {@code BLOCK} violations fail the attempt (same path as a
+ * failed exit gate); {@code REQUIRE_APPROVAL} violations park the whole run
+ * — checked ahead of exit-gate/BLOCK outcomes, since a human checkpoint
+ * preempts an automatic fail/retry; {@code WARN} violations are journaled
+ * and execution continues. Every violation, regardless of severity, emits a
+ * {@code POLICY_VIOLATION} event carrying its ruleId.
  */
 public final class Executor {
 
@@ -56,17 +63,19 @@ public final class Executor {
     private final JournalReader reader;
     private final GateRegistry gateRegistry;
     private final Map<AgentType, Agent> agents;
+    private final PolicyEngine policyEngine;
     private final Path stopFlagPath;
     private final StateFolder folder = new StateFolder();
     private final ObjectMapper mapper = new ObjectMapper();
 
     public Executor(Dag dag, JournalWriter writer, JournalReader reader, GateRegistry gateRegistry,
-                     Map<AgentType, Agent> agents, Path stopFlagPath) {
+                     Map<AgentType, Agent> agents, PolicyEngine policyEngine, Path stopFlagPath) {
         this.dag = dag;
         this.writer = writer;
         this.reader = reader;
         this.gateRegistry = gateRegistry;
         this.agents = Map.copyOf(agents);
+        this.policyEngine = policyEngine;
         this.stopFlagPath = stopFlagPath;
     }
 
@@ -110,15 +119,19 @@ public final class Executor {
                     return folder.fold(reader.readAll());
                 }
 
-                List<Callable<Void>> tasks = ready.stream()
-                        .<Callable<Void>>map(nodeId -> () -> {
-                            executeNode(runId, dag.nodes().get(nodeId), levelSnapshot.context());
-                            return null;
-                        })
+                List<Callable<Boolean>> tasks = ready.stream()
+                        .<Callable<Boolean>>map(nodeId ->
+                                () -> executeNode(runId, dag.nodes().get(nodeId), levelSnapshot.context()))
                         .toList();
-                List<Future<Void>> futures = pool.invokeAll(tasks);
-                for (Future<Void> future : futures) {
-                    future.get();
+                List<Future<Boolean>> futures = pool.invokeAll(tasks);
+                boolean anyParked = false;
+                for (Future<Boolean> future : futures) {
+                    if (future.get()) {
+                        anyParked = true;
+                    }
+                }
+                if (anyParked) {
+                    return folder.fold(reader.readAll());
                 }
 
                 history = reader.readAll();
@@ -161,7 +174,8 @@ public final class Executor {
                 e -> e.type() == EventType.APPROVAL_GRANTED && node.id().equals(e.nodeId()));
     }
 
-    private void executeNode(String runId, Node node, RunContext context) {
+    /** @return true if this node's attempt parked the whole run awaiting approval. */
+    private boolean executeNode(String runId, Node node, RunContext context) {
         Agent agent = agents.get(node.type());
         if (agent == null) {
             throw new OrchestrationException("No agent registered for type " + node.type());
@@ -172,7 +186,7 @@ public final class Executor {
             if (!result.passed()) {
                 writer.append(runId, node.id(), EventType.GATE_ENTRY_BLOCKED, 0, Actor.SYSTEM, result.message(),
                         null);
-                return;
+                return false;
             }
         }
         if (!node.entryGateIds().isEmpty()) {
@@ -195,7 +209,23 @@ public final class Executor {
                 }
             }
 
-            if (result.success() && failedExitGate == null) {
+            List<PolicyViolation> violations = policyEngine.evaluate(node, context, result);
+            for (PolicyViolation violation : violations) {
+                writer.append(runId, node.id(), EventType.POLICY_VIOLATION, attempt, Actor.SYSTEM,
+                        toJson(Map.of("ruleId", violation.ruleId(), "severity", violation.severity().name(),
+                                "message", violation.message())),
+                        null);
+            }
+            boolean requiresApproval = violations.stream().anyMatch(v -> v.severity() == Severity.REQUIRE_APPROVAL);
+            boolean blockedByPolicy = violations.stream().anyMatch(v -> v.severity() == Severity.BLOCK);
+
+            if (requiresApproval) {
+                writer.append(runId, node.id(), EventType.APPROVAL_REQUESTED, attempt, Actor.SYSTEM,
+                        "awaiting human approval (policy)", null);
+                return true;
+            }
+
+            if (result.success() && failedExitGate == null && !blockedByPolicy) {
                 if (!node.exitGateIds().isEmpty()) {
                     writer.append(runId, node.id(), EventType.GATE_EXIT_PASSED, attempt, Actor.SYSTEM, null, null);
                 }
@@ -206,10 +236,11 @@ public final class Executor {
                     writer.append(runId, node.id(), EventType.DECISION_RECORDED, attempt, Actor.AGENT,
                             toJson(decision), null);
                 }
-                return;
+                return false;
             }
 
-            String failureDetail = failedExitGate != null ? failedExitGate.message() : result.rawOutput();
+            String failureDetail = failedExitGate != null ? failedExitGate.message()
+                    : blockedByPolicy ? violations.get(0).message() : result.rawOutput();
             if (failedExitGate != null) {
                 writer.append(runId, node.id(), EventType.GATE_EXIT_BLOCKED, attempt, Actor.SYSTEM,
                         failedExitGate.message(), null);
@@ -223,7 +254,7 @@ public final class Executor {
             } else {
                 writer.append(runId, node.id(), EventType.ROLLBACK_STARTED, attempt, Actor.SYSTEM, null, null);
                 writer.append(runId, node.id(), EventType.ROLLBACK_COMPLETED, attempt, Actor.SYSTEM, null, null);
-                return;
+                return false;
             }
         }
     }

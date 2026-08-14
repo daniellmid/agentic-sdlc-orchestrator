@@ -14,6 +14,9 @@ import com.assessment.orchestrator.journal.AuditEvent;
 import com.assessment.orchestrator.journal.EventType;
 import com.assessment.orchestrator.journal.JournalReader;
 import com.assessment.orchestrator.journal.JournalWriter;
+import com.assessment.orchestrator.policy.PolicyEngine;
+import com.assessment.orchestrator.policy.PolicyRule;
+import com.assessment.orchestrator.policy.Severity;
 import com.assessment.orchestrator.state.Artifact;
 import com.assessment.orchestrator.state.NodeStatus;
 import com.assessment.orchestrator.state.RunContext;
@@ -80,16 +83,26 @@ class ExecutorTest {
 
     private Executor newExecutor(Dag dag, Map<AgentType, Agent> agents, Map<String, Gate> gates,
                                   JournalWriter writer, Path stopFlag) {
+        return newExecutor(dag, agents, gates, new PolicyEngine(List.of()), writer, stopFlag);
+    }
+
+    private Executor newExecutor(Dag dag, Map<AgentType, Agent> agents, Map<String, Gate> gates,
+                                  PolicyEngine policyEngine, JournalWriter writer, Path stopFlag) {
         JournalReader reader = new JournalReader(tempDir.resolve("run.jsonl"));
-        return new Executor(dag, writer, reader, new GateRegistry(gates), agents, stopFlag);
+        return new Executor(dag, writer, reader, new GateRegistry(gates), agents, policyEngine, stopFlag);
     }
 
     private WorkflowRun runWithFreshJournal(Dag dag, Map<AgentType, Agent> agents, Map<String, Gate> gates)
             throws IOException {
+        return runWithFreshJournal(dag, agents, gates, new PolicyEngine(List.of()));
+    }
+
+    private WorkflowRun runWithFreshJournal(Dag dag, Map<AgentType, Agent> agents, Map<String, Gate> gates,
+                                             PolicyEngine policyEngine) throws IOException {
         Path journalPath = tempDir.resolve("run.jsonl");
         Path stopFlag = tempDir.resolve("stop.flag");
         try (JournalWriter writer = new JournalWriter(journalPath)) {
-            Executor executor = newExecutor(dag, agents, gates, writer, stopFlag);
+            Executor executor = newExecutor(dag, agents, gates, policyEngine, writer, stopFlag);
             return executor.run("r1", "scenario");
         }
     }
@@ -318,5 +331,56 @@ class ExecutorTest {
         assertEquals(0, bCalls.get());
         assertNull(run.executions().get("b"));
         assertFalse(run.executions().containsKey("b"));
+    }
+
+    // ---------- policy wiring ----------
+
+    @Test
+    void run_whenAgentOutputContainsHardcodedCredential_failsNodeViaPolicyBlock() throws IOException {
+        PolicyEngine policyEngine = PolicyEngine.loadFromYaml(
+                Path.of("src", "main", "resources", "policies.yaml"));
+        AtomicInteger calls = new AtomicInteger();
+        Agent agent = agent((node, ctx) -> {
+            calls.incrementAndGet();
+            return new AgentResult(true,
+                    List.of(new Artifact("a", "code", "target-app/src/main/java/Foo.java", "hash")),
+                    List.of(), List.of(), "String password = \"hunter2\";");
+        });
+        Dag dag = new Dag("s", Map.of("a", node("a", Set.of(), List.of(), List.of(), 1)));
+
+        WorkflowRun run = runWithFreshJournal(dag, Map.of(AgentType.IMPLEMENTATION, agent), Map.of(), policyEngine);
+
+        assertEquals(1, calls.get());
+        assertEquals(NodeStatus.FAILED, run.executions().get("a").status());
+
+        List<AuditEvent> events = new JournalReader(tempDir.resolve("run.jsonl")).readAll();
+        assertTrue(events.stream().anyMatch(e -> e.type() == EventType.POLICY_VIOLATION
+                && e.detail() != null && e.detail().contains("SEC-001")));
+    }
+
+    @Test
+    void run_whenPolicyRequiresApproval_parksRunRatherThanFailingNode() throws IOException {
+        PolicyRule schemaChange = new PolicyRule("CHG-001", "CHANGE_CONTROL", "Schema changes require approval",
+                List.of(AgentType.IMPLEMENTATION), "**/entity/**", "PATH_TOUCHED", null,
+                null, null, null, null, Severity.REQUIRE_APPROVAL, "human reviews schema delta");
+        PolicyEngine policyEngine = new PolicyEngine(List.of(schemaChange));
+        AtomicInteger calls = new AtomicInteger();
+        Agent agent = agent((node, ctx) -> {
+            calls.incrementAndGet();
+            return new AgentResult(true,
+                    List.of(new Artifact("a", "code", "target-app/entity/ShortUrl.java", "hash")),
+                    List.of(), List.of(), "class ShortUrl {}");
+        });
+        Dag dag = new Dag("s", Map.of("a", node("a", Set.of(), List.of(), List.of(), 1)));
+
+        WorkflowRun run = runWithFreshJournal(dag, Map.of(AgentType.IMPLEMENTATION, agent), Map.of(), policyEngine);
+
+        assertEquals(1, calls.get());
+        assertEquals(RunStatus.AWAITING_APPROVAL, run.status());
+        assertEquals(NodeStatus.BLOCKED, run.executions().get("a").status());
+
+        List<AuditEvent> events = new JournalReader(tempDir.resolve("run.jsonl")).readAll();
+        assertTrue(events.stream().noneMatch(e -> e.type() == EventType.NODE_FAILED));
+        assertTrue(events.stream().anyMatch(e -> e.type() == EventType.APPROVAL_REQUESTED));
     }
 }
