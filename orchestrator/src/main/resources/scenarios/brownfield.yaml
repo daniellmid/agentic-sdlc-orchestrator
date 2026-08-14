@@ -1,0 +1,68 @@
+# DESIGN.md §8 — Brownfield scenario.
+# "Add custom aliases and link expiration" — impact analysis on the existing
+# target-app/, re-plan when the Architecture output changes, REQUIRE_APPROVAL
+# fires on the schema change (CHG-001, via policy — see policies.yaml).
+
+scenarioId: brownfield
+
+requirement: >
+  Add custom aliases and link expiration to the existing URL shortener.
+
+nodes:
+  requirements:
+    type: REQUIREMENTS
+    dependsOn: []
+    entryGateIds: []
+    exitGateIds: [EXIT-ARTIFACT-PRODUCED]
+    retryPolicy: { maxAttempts: 3, backoffMs: 500, rollbackOnExhaustion: true }
+    requiresApproval: false
+    impactLevel: LOW
+
+  # No dedicated AgentType exists for impact analysis (DESIGN.md §5 lists five
+  # agents, not six). Reuses ArchitectureAgent — impact analysis on an
+  # existing codebase is architecturally-flavored work, and DESIGN.md §8
+  # itself describes this node as "impact analysis on existing target-app/".
+  impact-analysis:
+    type: ARCHITECTURE
+    dependsOn: [requirements]
+    entryGateIds: [ENTRY-ARTIFACTS-EXIST]
+    exitGateIds: [EXIT-ARTIFACT-PRODUCED]
+    retryPolicy: { maxAttempts: 3, backoffMs: 500, rollbackOnExhaustion: true }
+    requiresApproval: false
+    impactLevel: MEDIUM
+
+  architecture:
+    type: ARCHITECTURE
+    dependsOn: [impact-analysis]
+    entryGateIds: [ENTRY-ARTIFACTS-EXIST]
+    exitGateIds: [EXIT-ARTIFACT-PRODUCED]
+    retryPolicy: { maxAttempts: 3, backoffMs: 500, rollbackOnExhaustion: true }
+    requiresApproval: false
+    impactLevel: MEDIUM
+
+  implementation:
+    type: IMPLEMENTATION
+    dependsOn: [architecture]
+    entryGateIds: [ENTRY-ARTIFACTS-EXIST]
+    exitGateIds: [EXIT-ARTIFACT-PRODUCED]
+    retryPolicy: { maxAttempts: 3, backoffMs: 1000, rollbackOnExhaustion: true }
+    requiresApproval: true
+    impactLevel: HIGH
+
+  test:
+    type: TEST
+    dependsOn: [implementation]
+    entryGateIds: [ENTRY-ARTIFACTS-EXIST]
+    exitGateIds: [EXIT-ARTIFACT-PRODUCED]
+    retryPolicy: { maxAttempts: 2, backoffMs: 500, rollbackOnExhaustion: false }
+    requiresApproval: false
+    impactLevel: LOW
+
+  release:
+    type: RELEASE_READINESS
+    dependsOn: [implementation]
+    entryGateIds: [ENTRY-ARTIFACTS-EXIST]
+    exitGateIds: [EXIT-ARTIFACT-PRODUCED]
+    retryPolicy: { maxAttempts: 2, backoffMs: 500, rollbackOnExhaustion: false }
+    requiresApproval: false
+    impactLevel: LOW

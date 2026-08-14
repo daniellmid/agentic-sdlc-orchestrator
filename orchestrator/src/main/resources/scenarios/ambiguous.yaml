@@ -1,0 +1,58 @@
+# DESIGN.md §8 — Ambiguous scenario, the showpiece.
+# "Make the shortener faster" — RequirementsAgent emits ambiguities, the run
+# parks in AWAITING_APPROVAL, a human answers, resume continues.
+#
+# requirements.requiresApproval is true so the run parks for human
+# clarification before planning ever reaches architecture — unlike
+# greenfield/brownfield, where the checkpoint is at implementation.
+
+scenarioId: ambiguous
+
+requirement: >
+  Make the shortener faster.
+
+nodes:
+  requirements:
+    type: REQUIREMENTS
+    dependsOn: []
+    entryGateIds: []
+    exitGateIds: [EXIT-ARTIFACT-PRODUCED]
+    retryPolicy: { maxAttempts: 3, backoffMs: 500, rollbackOnExhaustion: true }
+    requiresApproval: true
+    impactLevel: LOW
+
+  architecture:
+    type: ARCHITECTURE
+    dependsOn: [requirements]
+    entryGateIds: [ENTRY-ARTIFACTS-EXIST]
+    exitGateIds: [EXIT-ARTIFACT-PRODUCED]
+    retryPolicy: { maxAttempts: 3, backoffMs: 500, rollbackOnExhaustion: true }
+    requiresApproval: false
+    impactLevel: MEDIUM
+
+  implementation:
+    type: IMPLEMENTATION
+    dependsOn: [architecture]
+    entryGateIds: [ENTRY-ARTIFACTS-EXIST]
+    exitGateIds: [EXIT-ARTIFACT-PRODUCED]
+    retryPolicy: { maxAttempts: 3, backoffMs: 1000, rollbackOnExhaustion: true }
+    requiresApproval: false
+    impactLevel: HIGH
+
+  test:
+    type: TEST
+    dependsOn: [implementation]
+    entryGateIds: [ENTRY-ARTIFACTS-EXIST]
+    exitGateIds: [EXIT-ARTIFACT-PRODUCED]
+    retryPolicy: { maxAttempts: 2, backoffMs: 500, rollbackOnExhaustion: false }
+    requiresApproval: false
+    impactLevel: LOW
+
+  release:
+    type: RELEASE_READINESS
+    dependsOn: [implementation]
+    entryGateIds: [ENTRY-ARTIFACTS-EXIST]
+    exitGateIds: [EXIT-ARTIFACT-PRODUCED]
+    retryPolicy: { maxAttempts: 2, backoffMs: 500, rollbackOnExhaustion: false }
+    requiresApproval: false
+    impactLevel: LOW

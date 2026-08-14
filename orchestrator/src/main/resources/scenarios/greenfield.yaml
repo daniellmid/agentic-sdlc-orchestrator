@@ -1,0 +1,57 @@
+# DESIGN.md §8 — Greenfield scenario.
+# "Build a URL shortener with shorten, redirect, and stats APIs" — full DAG,
+# parallel Test+Docs(ReleaseReadiness) branch, clean run.
+
+scenarioId: greenfield
+
+requirement: >
+  Build a URL shortener with shorten, redirect, and stats endpoints.
+
+nodes:
+  requirements:
+    type: REQUIREMENTS
+    dependsOn: []
+    entryGateIds: []
+    exitGateIds: [EXIT-ARTIFACT-PRODUCED]
+    retryPolicy: { maxAttempts: 3, backoffMs: 500, rollbackOnExhaustion: true }
+    requiresApproval: false
+    impactLevel: LOW
+
+  architecture:
+    type: ARCHITECTURE
+    dependsOn: [requirements]
+    entryGateIds: [ENTRY-ARTIFACTS-EXIST]
+    exitGateIds: [EXIT-ARTIFACT-PRODUCED]
+    retryPolicy: { maxAttempts: 3, backoffMs: 500, rollbackOnExhaustion: true }
+    requiresApproval: false
+    impactLevel: MEDIUM
+
+  implementation:
+    type: IMPLEMENTATION
+    dependsOn: [architecture]
+    entryGateIds: [ENTRY-ARTIFACTS-EXIST]
+    exitGateIds: [EXIT-ARTIFACT-PRODUCED]
+    retryPolicy: { maxAttempts: 3, backoffMs: 1000, rollbackOnExhaustion: true }
+    requiresApproval: true
+    impactLevel: HIGH
+
+  # test and release depend only on implementation — no edge between them —
+  # so Dag.executionLevels() puts them in the same level: they run in
+  # parallel and the executor's level barrier joins them.
+  test:
+    type: TEST
+    dependsOn: [implementation]
+    entryGateIds: [ENTRY-ARTIFACTS-EXIST]
+    exitGateIds: [EXIT-ARTIFACT-PRODUCED]
+    retryPolicy: { maxAttempts: 2, backoffMs: 500, rollbackOnExhaustion: false }
+    requiresApproval: false
+    impactLevel: LOW
+
+  release:
+    type: RELEASE_READINESS
+    dependsOn: [implementation]
+    entryGateIds: [ENTRY-ARTIFACTS-EXIST]
+    exitGateIds: [EXIT-ARTIFACT-PRODUCED]
+    retryPolicy: { maxAttempts: 2, backoffMs: 500, rollbackOnExhaustion: false }
+    requiresApproval: false
+    impactLevel: LOW
