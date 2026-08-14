@@ -1,0 +1,197 @@
+package com.assessment.orchestrator.agent.agents;
+
+import com.assessment.orchestrator.OrchestrationException;
+import com.assessment.orchestrator.agent.Agent;
+import com.assessment.orchestrator.agent.AgentResult;
+import com.assessment.orchestrator.graph.Node;
+import com.assessment.orchestrator.llm.LlmClient;
+import com.assessment.orchestrator.llm.PromptSanitizer;
+import com.assessment.orchestrator.state.Artifact;
+import com.assessment.orchestrator.state.Decision;
+import com.assessment.orchestrator.state.RunContext;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Shared plumbing for the five DESIGN.md §5 agents: build a system prompt
+ * describing the agent's role and output contract, sanitize upstream text
+ * into the user turn only, call the model, strip markdown fences, and parse
+ * the JSON envelope into an {@link AgentResult}. Concrete agents supply the
+ * role-specific system prompt and (for {@code RequirementsAgent} only) the
+ * raw input text; every other agent's input is its upstream nodes' artifact
+ * content, resolved through {@code node.dependsOn()} against
+ * {@code RunContext.artifacts()}.
+ *
+ * <p>Artifact paths in the JSON envelope are expected as full repo-relative
+ * paths (e.g. {@code target-app/src/main/java/Foo.java}), matching what
+ * policy rules like CHG-002 check. Writing to disk strips the
+ * {@code target-app/} prefix and resolves the remainder against
+ * {@code targetAppRoot} — the real {@code target-app/} directory in
+ * production, an injected test root otherwise — with a containment check
+ * against path traversal, since the content being written originates from
+ * an LLM response.
+ */
+abstract class AbstractLlmAgent implements Agent {
+
+    private static final String TARGET_APP_PREFIX = "target-app/";
+    private static final String JSON_CONTRACT = """
+            Respond with ONLY a single JSON object — no prose, no markdown fences — of this exact shape:
+            {
+              "artifacts": [{"path": "target-app/...", "kind": "...", "content": "..."}],
+              "decisions": [{"question": "...", "choice": "...", "rationale": "...", "derivedFrom": ["..."]}],
+              "ambiguities": ["..."]
+            }
+            Every artifact path must be under target-app/. Include at least one decision with a rationale.
+            When a decision builds on an upstream decision cited below, list its decisionId in derivedFrom.
+            """;
+
+    private final LlmClient llmClient;
+    private final Path targetAppRoot;
+    private final ObjectMapper mapper = new ObjectMapper();
+
+    protected AbstractLlmAgent(LlmClient llmClient, Path targetAppRoot) {
+        this.llmClient = llmClient;
+        this.targetAppRoot = targetAppRoot;
+    }
+
+    /** Role description only — {@link #JSON_CONTRACT} is appended automatically. */
+    protected abstract String rolePrompt();
+
+    /**
+     * The untrusted text for the user turn. Default: every {@code node.dependsOn()}
+     * artifact's file content, plus a summary of upstream decisions the model
+     * can cite in {@code derivedFrom}. {@code RequirementsAgent} overrides this
+     * with its constructor-injected raw requirement text.
+     */
+    protected String inputText(Node node, RunContext ctx) {
+        StringBuilder text = new StringBuilder();
+        for (String depId : node.dependsOn()) {
+            Artifact artifact = ctx.artifacts().get(depId);
+            if (artifact == null) {
+                continue;
+            }
+            text.append("=== ").append(depId).append(" (").append(artifact.path()).append(") ===\n")
+                    .append(readArtifact(artifact)).append("\n\n");
+        }
+        if (!ctx.decisions().isEmpty()) {
+            text.append("=== Upstream decisions (cite by decisionId in derivedFrom) ===\n");
+            for (Decision decision : ctx.decisions()) {
+                text.append(decision.decisionId()).append(": ").append(decision.question())
+                        .append(" -> ").append(decision.choice()).append("\n");
+            }
+        }
+        return text.toString();
+    }
+
+    @Override
+    public final AgentResult execute(Node node, RunContext ctx) {
+        String system = rolePrompt() + "\n\n" + JSON_CONTRACT;
+        String user = PromptSanitizer.delimitUserContent(inputText(node, ctx));
+        String rawOutput = llmClient.complete(system, user);
+        return parseEnvelope(node, rawOutput);
+    }
+
+    private AgentResult parseEnvelope(Node node, String rawOutput) {
+        JsonNode root;
+        try {
+            root = mapper.readTree(stripMarkdownFences(rawOutput));
+        } catch (IOException e) {
+            throw new OrchestrationException(
+                    "Malformed JSON envelope from LLM for node " + node.id() + ": " + rawOutput, e);
+        }
+
+        List<Artifact> artifacts = new ArrayList<>();
+        for (JsonNode artifactNode : root.path("artifacts")) {
+            artifacts.add(writeArtifact(node, artifactNode));
+        }
+
+        List<Decision> decisions = new ArrayList<>();
+        int index = 0;
+        for (JsonNode decisionNode : root.path("decisions")) {
+            List<String> derivedFrom = new ArrayList<>();
+            for (JsonNode ref : decisionNode.path("derivedFrom")) {
+                derivedFrom.add(ref.asText());
+            }
+            decisions.add(new Decision(
+                    node.id() + "-decision-" + index,
+                    node.id(),
+                    decisionNode.path("question").asText(),
+                    decisionNode.path("choice").asText(),
+                    decisionNode.path("rationale").asText(),
+                    derivedFrom));
+            index++;
+        }
+
+        List<String> ambiguities = new ArrayList<>();
+        for (JsonNode ambiguityNode : root.path("ambiguities")) {
+            ambiguities.add(ambiguityNode.asText());
+        }
+
+        return new AgentResult(true, artifacts, decisions, ambiguities, rawOutput);
+    }
+
+    private Artifact writeArtifact(Node node, JsonNode artifactNode) {
+        String path = artifactNode.path("path").asText();
+        String kind = artifactNode.path("kind").asText();
+        String content = artifactNode.path("content").asText();
+
+        String relative = path.startsWith(TARGET_APP_PREFIX) ? path.substring(TARGET_APP_PREFIX.length()) : path;
+        Path resolved = targetAppRoot.resolve(relative).normalize();
+        if (!resolved.startsWith(targetAppRoot.normalize())) {
+            throw new OrchestrationException("Artifact path escapes target-app/: " + path);
+        }
+        try {
+            Files.createDirectories(resolved.getParent());
+            Files.writeString(resolved, content, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new OrchestrationException("Failed to write artifact " + path, e);
+        }
+
+        return new Artifact(node.id(), kind, path, sha256Hex(content));
+    }
+
+    private String readArtifact(Artifact artifact) {
+        String path = artifact.path();
+        String relative = path.startsWith(TARGET_APP_PREFIX) ? path.substring(TARGET_APP_PREFIX.length()) : path;
+        try {
+            return Files.readString(targetAppRoot.resolve(relative), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new OrchestrationException("Failed to read upstream artifact " + path, e);
+        }
+    }
+
+    private static String stripMarkdownFences(String raw) {
+        String trimmed = raw.trim();
+        if (trimmed.startsWith("```")) {
+            int firstNewline = trimmed.indexOf('\n');
+            int lastFence = trimmed.lastIndexOf("```");
+            if (firstNewline != -1 && lastFence > firstNewline) {
+                return trimmed.substring(firstNewline + 1, lastFence).trim();
+            }
+        }
+        return trimmed;
+    }
+
+    private static String sha256Hex(String content) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(content.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(hash.length * 2);
+            for (byte b : hash) {
+                hex.append(String.format("%02x", b));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new OrchestrationException("SHA-256 is not available", e);
+        }
+    }
+}

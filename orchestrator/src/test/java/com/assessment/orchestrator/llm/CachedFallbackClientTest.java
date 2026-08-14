@@ -8,6 +8,8 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -18,6 +20,25 @@ class CachedFallbackClientTest {
 
     @TempDir
     Path cacheDir;
+
+    private static final class RecordingListener implements LlmCallListener {
+        final List<String> events = new ArrayList<>();
+
+        @Override
+        public void onCacheHit(String cacheKey) {
+            events.add("hit:" + cacheKey);
+        }
+
+        @Override
+        public void onFallback(String cacheKey, int attempts, String lastError) {
+            events.add("fallback:" + cacheKey + ":" + attempts);
+        }
+
+        @Override
+        public void onFreshCall(String cacheKey, long latencyMs) {
+            events.add("fresh:" + cacheKey);
+        }
+    }
 
     @Test
     void complete_whenCacheHasEntryForKey_doesNotCallDelegate() throws IOException {
@@ -89,5 +110,58 @@ class CachedFallbackClientTest {
 
         assertThrows(OrchestrationException.class, () -> client.complete("system", "user"));
         assertEquals(3, calls.get());
+    }
+
+    @Test
+    void complete_whenCacheHits_notifiesListenerOnCacheHit() throws IOException {
+        LlmClient delegate = (system, user) -> {
+            throw new OrchestrationException("should not be called");
+        };
+        String key = CachedFallbackClient.cacheKey("system", "user");
+        Files.writeString(cacheDir.resolve(key + ".json"), "{\"response\":\"cached-answer\"}");
+        RecordingListener listener = new RecordingListener();
+
+        new CachedFallbackClient(delegate, cacheDir, listener).complete("system", "user");
+
+        assertEquals(List.of("hit:" + key), listener.events);
+    }
+
+    @Test
+    void complete_whenDelegateSucceeds_notifiesListenerOnFreshCall() {
+        LlmClient delegate = (system, user) -> "fresh-answer";
+        RecordingListener listener = new RecordingListener();
+        String key = CachedFallbackClient.cacheKey("system", "user");
+
+        new CachedFallbackClient(delegate, cacheDir, listener).complete("system", "user");
+
+        assertEquals(List.of("fresh:" + key), listener.events);
+    }
+
+    @Test
+    void complete_whenRetriesExhaustedAndCacheUsed_notifiesListenerOnFallback() {
+        LlmClient racyDelegate = (system, user) -> {
+            try {
+                Files.writeString(cacheDir.resolve(CachedFallbackClient.cacheKey(system, user) + ".json"),
+                        "{\"response\":\"stale-cached-answer\"}");
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            throw new OrchestrationException("delegate failure");
+        };
+        RecordingListener listener = new RecordingListener();
+        String key = CachedFallbackClient.cacheKey("system", "user");
+
+        new CachedFallbackClient(racyDelegate, cacheDir, listener).complete("system", "user");
+
+        assertEquals(List.of("fallback:" + key + ":3"), listener.events);
+    }
+
+    @Test
+    void complete_whenListenerIsNull_doesNotThrow() {
+        LlmClient delegate = (system, user) -> "fresh-answer";
+
+        String result = new CachedFallbackClient(delegate, cacheDir, null).complete("system", "user");
+
+        assertEquals("fresh-answer", result);
     }
 }

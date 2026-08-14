@@ -1,0 +1,74 @@
+package com.assessment.orchestrator.agent.agents;
+
+import com.assessment.orchestrator.agent.AgentResult;
+import com.assessment.orchestrator.graph.AgentType;
+import com.assessment.orchestrator.graph.ImpactLevel;
+import com.assessment.orchestrator.graph.Node;
+import com.assessment.orchestrator.graph.RetryPolicy;
+import com.assessment.orchestrator.llm.LlmClient;
+import com.assessment.orchestrator.state.Artifact;
+import com.assessment.orchestrator.state.RunContext;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ReleaseReadinessAgentTest {
+
+    @TempDir
+    Path targetAppRoot;
+
+    private static final class StubLlmClient implements LlmClient {
+        private final String response;
+
+        StubLlmClient(String response) {
+            this.response = response;
+        }
+
+        @Override
+        public String complete(String system, String user) {
+            return response;
+        }
+    }
+
+    private static Node node(String id, Set<String> dependsOn) {
+        return new Node(id, AgentType.RELEASE_READINESS, dependsOn, List.of(), List.of(),
+                new RetryPolicy(1, 0L, false), false, ImpactLevel.LOW);
+    }
+
+    @Test
+    void execute_whenLlmReturnsWellFormedEnvelope_parsesIntoAgentResultAndWritesReadmeUnderTargetApp()
+            throws IOException {
+        Files.createDirectories(targetAppRoot.resolve("src/main/java"));
+        Files.writeString(targetAppRoot.resolve("src/main/java/UrlService.java"), "class UrlService {}");
+        Artifact sourceArtifact =
+                new Artifact("implementation", "code", "target-app/src/main/java/UrlService.java", "hash");
+        RunContext ctx = new RunContext(Map.of("implementation", sourceArtifact), List.of());
+
+        String json = """
+                {
+                  "artifacts": [{"path": "target-app/README.md", "kind": "docs", "content": "# URL Shortener"}],
+                  "decisions": [{"question": "release blockers", "choice": "none outstanding", \
+                "rationale": "all gates passed", "derivedFrom": []}],
+                  "ambiguities": []
+                }
+                """;
+        ReleaseReadinessAgent agent = new ReleaseReadinessAgent(new StubLlmClient(json), targetAppRoot);
+        Node node = node("release-readiness", Set.of("implementation"));
+
+        AgentResult result = agent.execute(node, ctx);
+
+        assertTrue(result.success());
+        assertEquals(AgentType.RELEASE_READINESS, agent.type());
+        assertEquals(1, result.artifacts().size());
+        assertTrue(Files.exists(targetAppRoot.resolve("README.md")));
+    }
+}

@@ -23,10 +23,11 @@ import java.util.Optional;
  * distinct prompt pair, written only on success.
  *
  * <p>DESIGN.md §5 also mentions emitting a WARN-level audit event on
- * fallback. That is deliberately not done here: {@code llm/} has no
- * dependency on {@code journal/} by design, so audit-event emission on
- * fallback is the caller's responsibility (a future engine/agent
- * integration), not this decorator's.
+ * fallback. {@code llm/} still has no dependency on {@code journal/} —
+ * instead this class reports each outcome to an {@link LlmCallListener},
+ * which a caller in {@code agent/} can use to journal it. It already knows
+ * which path a call took, so it simply reports rather than being observed
+ * from outside.
  */
 public final class CachedFallbackClient implements LlmClient {
 
@@ -35,11 +36,17 @@ public final class CachedFallbackClient implements LlmClient {
 
     private final LlmClient delegate;
     private final Path cacheDir;
+    private final LlmCallListener listener;
     private final ObjectMapper mapper = new ObjectMapper();
 
     public CachedFallbackClient(LlmClient delegate, Path cacheDir) {
+        this(delegate, cacheDir, LlmCallListener.NO_OP);
+    }
+
+    public CachedFallbackClient(LlmClient delegate, Path cacheDir, LlmCallListener listener) {
         this.delegate = delegate;
         this.cacheDir = cacheDir;
+        this.listener = listener == null ? LlmCallListener.NO_OP : listener;
     }
 
     static String cacheKey(String system, String user) {
@@ -58,18 +65,22 @@ public final class CachedFallbackClient implements LlmClient {
 
     @Override
     public String complete(String system, String user) {
-        Path cacheFile = cacheDir.resolve(cacheKey(system, user) + ".json");
+        String key = cacheKey(system, user);
+        Path cacheFile = cacheDir.resolve(key + ".json");
 
         Optional<String> cached = readCache(cacheFile);
         if (cached.isPresent()) {
+            listener.onCacheHit(key);
             return cached.get();
         }
 
         RuntimeException lastFailure = null;
         for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+            long start = System.nanoTime();
             try {
                 String response = delegate.complete(system, user);
                 writeCache(cacheFile, response);
+                listener.onFreshCall(key, (System.nanoTime() - start) / 1_000_000);
                 return response;
             } catch (RuntimeException e) {
                 lastFailure = e;
@@ -81,6 +92,7 @@ public final class CachedFallbackClient implements LlmClient {
 
         Optional<String> fallback = readCache(cacheFile);
         if (fallback.isPresent()) {
+            listener.onFallback(key, MAX_ATTEMPTS, lastFailure == null ? null : lastFailure.getMessage());
             return fallback.get();
         }
         throw new OrchestrationException(
