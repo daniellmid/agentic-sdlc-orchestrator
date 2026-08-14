@@ -1,11 +1,17 @@
 package com.assessment.orchestrator.journal;
 
+import com.assessment.orchestrator.OrchestrationException;
+import com.assessment.orchestrator.state.Artifact;
+import com.assessment.orchestrator.state.Decision;
 import com.assessment.orchestrator.state.NodeExecution;
 import com.assessment.orchestrator.state.NodeStatus;
 import com.assessment.orchestrator.state.RunContext;
 import com.assessment.orchestrator.state.RunStatus;
 import com.assessment.orchestrator.state.WorkflowRun;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,27 +21,44 @@ import java.util.Map;
  * State is never mutated and persisted directly — this is the only way a
  * {@code WorkflowRun} is produced.
  *
- * <p>Two fields of {@code WorkflowRun} cannot be derived from
- * {@link AuditEvent} alone and are left unset here: {@code scenarioId} and
- * {@code graph} live on the {@code Dag} loaded from scenario config, not on
- * individual events. Likewise {@code RunContext} is folded empty — decision
- * and artifact detail is richer than what an audit line carries; the running
- * engine assembles it as agents produce output. The engine composes the full
- * picture by combining this fold with the loaded {@code Dag}.
+ * <p>Payloads are carried as JSON in {@link AuditEvent#detail()}:
+ * {@code RUN_STARTED} carries {@code {"scenarioId": "...", "requirement": "..."}};
+ * {@code DECISION_RECORDED} carries a serialized {@link Decision}, including
+ * {@code derivedFrom}; {@code NODE_PASSED} carries a serialized
+ * {@link Artifact}. Folding these reconstructs {@code WorkflowRun.scenarioId}
+ * and the full {@link RunContext} (decision lineage and artifacts) from the
+ * journal alone.
+ *
+ * <p>{@code WorkflowRun.graph} is the one field left out. The {@code Dag} is
+ * not an event payload — it is loaded from scenario YAML, keyed by the
+ * {@code scenarioId} recovered here. That boundary (journal owns run state;
+ * scenario config owns graph structure) is deliberate: the engine composes
+ * the full picture by combining this fold's output with the loaded
+ * {@code Dag}.
  */
 public final class StateFolder {
 
+    private final ObjectMapper mapper = JournalJson.newMapper();
+
     public WorkflowRun fold(List<AuditEvent> events) {
         String runId = null;
+        String scenarioId = null;
         RunStatus status = RunStatus.RUNNING;
         Map<String, NodeExecutionState> nodeStates = new LinkedHashMap<>();
+        List<Decision> decisions = new ArrayList<>();
+        Map<String, Artifact> artifacts = new LinkedHashMap<>();
 
         for (AuditEvent event : events) {
             if (event.runId() != null) {
                 runId = event.runId();
             }
             switch (event.type()) {
-                case RUN_STARTED -> status = RunStatus.RUNNING;
+                case RUN_STARTED -> {
+                    status = RunStatus.RUNNING;
+                    if (event.detail() != null) {
+                        scenarioId = parseScenarioId(event.detail());
+                    }
+                }
                 case RUN_COMPLETED -> status = RunStatus.COMPLETED;
                 case RUN_FAILED -> status = RunStatus.FAILED;
                 case SAFE_STOP -> status = RunStatus.STOPPED;
@@ -65,6 +88,10 @@ public final class StateFolder {
                     NodeExecutionState state = nodeState(nodeStates, event);
                     state.status = NodeStatus.PASSED;
                     state.endedAt = event.ts();
+                    if (event.detail() != null) {
+                        Artifact artifact = parseArtifact(event.detail());
+                        artifacts.put(artifact.nodeId(), artifact);
+                    }
                 }
                 case NODE_FAILED -> {
                     NodeExecutionState state = nodeState(nodeStates, event);
@@ -74,11 +101,15 @@ public final class StateFolder {
                 case GATE_ENTRY_BLOCKED, GATE_EXIT_BLOCKED ->
                         nodeState(nodeStates, event).status = NodeStatus.BLOCKED;
                 case RETRY_SCHEDULED -> nodeState(nodeStates, event).status = NodeStatus.PENDING;
-                case ROLLBACK_COMPLETED -> nodeState(nodeStates, event).status = NodeStatus.ROLLED_BACK;
+                // §3 pseudocode: "rollback(snapshot); emit ROLLBACK_COMPLETED; mark FAILED" —
+                // retry exhaustion ends in FAILED, not ROLLED_BACK. ROLLED_BACK is reserved for
+                // a future replan-triggered rollback, which is a different trigger than this one.
+                case ROLLBACK_COMPLETED -> nodeState(nodeStates, event).status = NodeStatus.FAILED;
                 case NODE_MARKED_STALE -> nodeState(nodeStates, event).status = NodeStatus.STALE;
+                case DECISION_RECORDED -> decisions.add(parseDecision(event.detail()));
                 default -> {
                     // GATE_ENTRY_PASSED, GATE_EXIT_PASSED, POLICY_VIOLATION, ROLLBACK_STARTED,
-                    // DECISION_RECORDED, REPLAN_TRIGGERED: no node-status transition.
+                    // REPLAN_TRIGGERED: no node-status or context transition.
                 }
             }
         }
@@ -86,13 +117,38 @@ public final class StateFolder {
         Map<String, NodeExecution> executions = new LinkedHashMap<>();
         nodeStates.forEach((nodeId, state) -> executions.put(nodeId, state.toNodeExecution(nodeId)));
 
-        return new WorkflowRun(runId, null, status, null, executions, new RunContext(Map.of(), List.of()));
+        RunContext context = new RunContext(artifacts, decisions);
+        return new WorkflowRun(runId, scenarioId, status, null, executions, context);
     }
 
     private static NodeExecutionState nodeState(Map<String, NodeExecutionState> nodeStates, AuditEvent event) {
         NodeExecutionState state = nodeStates.computeIfAbsent(event.nodeId(), id -> new NodeExecutionState(event.attempt()));
         state.attempt = event.attempt();
         return state;
+    }
+
+    private String parseScenarioId(String detailJson) {
+        try {
+            return mapper.readTree(detailJson).path("scenarioId").asText(null);
+        } catch (IOException e) {
+            throw new OrchestrationException("Failed to parse RUN_STARTED payload: " + detailJson, e);
+        }
+    }
+
+    private Decision parseDecision(String detailJson) {
+        try {
+            return mapper.readValue(detailJson, Decision.class);
+        } catch (IOException e) {
+            throw new OrchestrationException("Failed to parse DECISION_RECORDED payload: " + detailJson, e);
+        }
+    }
+
+    private Artifact parseArtifact(String detailJson) {
+        try {
+            return mapper.readValue(detailJson, Artifact.class);
+        } catch (IOException e) {
+            throw new OrchestrationException("Failed to parse NODE_PASSED payload: " + detailJson, e);
+        }
     }
 
     private static final class NodeExecutionState {
