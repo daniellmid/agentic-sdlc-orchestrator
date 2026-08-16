@@ -76,7 +76,7 @@ class ExecutorTest {
             }
 
             @Override
-            public AgentResult execute(Node node, RunContext ctx, int attempt) {
+            public AgentResult execute(Node node, RunContext ctx, int attempt, List<String> priorViolationMessages) {
                 return behavior.apply(node, ctx);
             }
         };

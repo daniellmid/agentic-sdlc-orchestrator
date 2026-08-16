@@ -72,7 +72,7 @@ class RequirementsAgentTest {
         RequirementsAgent agent = new RequirementsAgent(llm, targetAppRoot, "Build a URL shortener");
         Node node = node("requirements");
 
-        AgentResult result = agent.execute(node, new RunContext(Map.of(), List.of()), 1);
+        AgentResult result = agent.execute(node, new RunContext(Map.of(), List.of()), 1, List.of());
 
         assertTrue(result.success());
         assertEquals(AgentType.REQUIREMENTS, agent.type());
@@ -91,7 +91,7 @@ class RequirementsAgentTest {
         Node node = node("requirements");
         RunContext ctx = new RunContext(Map.of(), List.of());
 
-        assertThrows(OrchestrationException.class, () -> agent.execute(node, ctx, 1));
+        assertThrows(OrchestrationException.class, () -> agent.execute(node, ctx, 1, List.of()));
     }
 
     @Test
@@ -101,7 +101,7 @@ class RequirementsAgentTest {
         RequirementsAgent agent = new RequirementsAgent(llm, targetAppRoot, maliciousRequirement);
         Node node = node("requirements");
 
-        agent.execute(node, new RunContext(Map.of(), List.of()), 1);
+        agent.execute(node, new RunContext(Map.of(), List.of()), 1, List.of());
 
         assertFalse(llm.lastSystem.contains(maliciousRequirement));
         assertTrue(llm.lastUser.contains(maliciousRequirement));
@@ -121,7 +121,7 @@ class RequirementsAgentTest {
         RequirementsAgent agent = new RequirementsAgent(llm, targetAppRoot, "Make the shortener faster");
         Node node = node("requirements");
 
-        AgentResult result = agent.execute(node, new RunContext(Map.of(), List.of()), 1);
+        AgentResult result = agent.execute(node, new RunContext(Map.of(), List.of()), 1, List.of());
 
         assertEquals(2, result.ambiguities().size());
         assertTrue(result.ambiguities().contains("What does 'faster' mean?"));

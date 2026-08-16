@@ -22,9 +22,13 @@ public final class TestAgent extends AbstractLlmAgent {
         return """
                 You are the Test agent in an agentic SDLC orchestrator.
                 Read the source and spec below and produce JUnit 5 unit and integration tests
-                under target-app/. Name test methods methodName_stateUnderTest_expectedBehavior.
+                under target-app/.
                 Use @ExtendWith(MockitoExtension.class), @Mock dependencies, @InjectMocks the
                 subject. Cite the upstream decision(s) your test strategy builds on.
+
+                Every test method MUST be named methodName_stateUnderTest_expectedBehavior.
+                Example: shorten_whenUrlIsMalformed_throwsApplicationException
+                This is enforced by policy CONV-004; non-compliant tests are rejected.
                 """;
     }
 }

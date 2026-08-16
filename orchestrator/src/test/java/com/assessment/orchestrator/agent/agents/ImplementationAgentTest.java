@@ -64,7 +64,7 @@ class ImplementationAgentTest {
         ImplementationAgent agent = new ImplementationAgent(new StubLlmClient(json), targetAppRoot);
         Node node = node("implementation", Set.of("architecture"));
 
-        AgentResult result = agent.execute(node, ctx, 1);
+        AgentResult result = agent.execute(node, ctx, 1, List.of());
 
         assertTrue(result.success());
         assertEquals(AgentType.IMPLEMENTATION, agent.type());

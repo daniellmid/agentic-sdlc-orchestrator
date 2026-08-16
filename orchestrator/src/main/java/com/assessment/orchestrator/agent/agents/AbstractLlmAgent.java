@@ -108,13 +108,26 @@ abstract class AbstractLlmAgent implements Agent {
     }
 
     @Override
-    public final AgentResult execute(Node node, RunContext ctx, int attempt) {
+    public final AgentResult execute(Node node, RunContext ctx, int attempt, List<String> priorViolationMessages) {
         String system = rolePrompt() + "\n\n" + TARGET_STACK + "\n\n" + OUTPUT_DISCIPLINE + "\n\n" + JSON_CONTRACT;
-        String user = PromptSanitizer.delimitUserContent(inputText(node, ctx));
+        String input = inputText(node, ctx);
+        if (!priorViolationMessages.isEmpty()) {
+            input += "\n\n" + correctionBlock(priorViolationMessages);
+        }
+        String user = PromptSanitizer.delimitUserContent(input);
         // A retry (attempt > 1) bypasses the cache — replaying a previously-failed
         // response would make the retry unwinnable.
         String rawOutput = llmClient.complete(system, user, attempt > 1);
         return parseEnvelope(node, rawOutput);
+    }
+
+    private static String correctionBlock(List<String> priorViolationMessages) {
+        StringBuilder block = new StringBuilder(
+                "=== Your previous attempt was rejected for these policy violations — fix them ===\n");
+        for (String message : priorViolationMessages) {
+            block.append("- ").append(message).append('\n');
+        }
+        return block.toString();
     }
 
     private AgentResult parseEnvelope(Node node, String rawOutput) {

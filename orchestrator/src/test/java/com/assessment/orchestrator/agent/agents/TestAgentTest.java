@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TestAgentTest {
@@ -28,6 +29,8 @@ class TestAgentTest {
 
     private static final class StubLlmClient implements LlmClient {
         private final String response;
+        String lastSystem;
+        String lastUser;
 
         StubLlmClient(String response) {
             this.response = response;
@@ -35,6 +38,8 @@ class TestAgentTest {
 
         @Override
         public String complete(String system, String user) {
+            this.lastSystem = system;
+            this.lastUser = user;
             return response;
         }
     }
@@ -65,12 +70,26 @@ class TestAgentTest {
         TestAgent agent = new TestAgent(new StubLlmClient(json), targetAppRoot);
         Node node = node("test", Set.of("implementation"));
 
-        AgentResult result = agent.execute(node, ctx, 1);
+        AgentResult result = agent.execute(node, ctx, 1, List.of());
 
         assertTrue(result.success());
         assertEquals(AgentType.TEST, agent.type());
         assertEquals(1, result.artifacts().size());
         assertTrue(Files.exists(targetAppRoot.resolve(
                 "src/test/java/com/assessment/urlshortener/service/UrlServiceTest.java")));
+    }
+
+    @Test
+    void execute_whenRetryingWithPriorViolations_includesThemInTheUserTurn() {
+        StubLlmClient llm = new StubLlmClient("{\"artifacts\": [], \"decisions\": [], \"ambiguities\": []}");
+        TestAgent agent = new TestAgent(llm, targetAppRoot);
+        Node node = node("test", Set.of());
+        String violationMessage = "CONV-004: test methods must be named methodName_stateUnderTest_expectedBehavior";
+
+        agent.execute(node, new RunContext(Map.of(), List.of()), 2, List.of(violationMessage));
+
+        assertFalse(llm.lastSystem.contains(violationMessage));
+        assertTrue(llm.lastUser.contains(violationMessage));
+        assertTrue(llm.lastUser.contains("previous attempt was rejected"));
     }
 }

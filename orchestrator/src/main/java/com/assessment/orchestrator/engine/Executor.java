@@ -195,13 +195,15 @@ public final class Executor {
 
         RetryPolicy policy = node.retryPolicy();
         int attempt = 1;
+        List<String> priorViolationMessages = List.of();
         while (true) {
             writer.append(runId, node.id(), EventType.NODE_STARTED, attempt, Actor.AGENT, null, null);
 
             AgentResult result;
             try {
-                result = agent.execute(node, context, attempt);
+                result = agent.execute(node, context, attempt, priorViolationMessages);
             } catch (OrchestrationException e) {
+                priorViolationMessages = List.of();
                 writer.append(runId, node.id(), EventType.NODE_FAILED, attempt, Actor.AGENT, e.getMessage(), null);
                 if (scheduleRetryOrRollback(runId, node, attempt, policy)) {
                     attempt++;
@@ -257,6 +259,15 @@ public final class Executor {
                         failedExitGate.message(), null);
             }
             writer.append(runId, node.id(), EventType.NODE_FAILED, attempt, Actor.AGENT, failureDetail, null);
+
+            // Only policy BLOCKs carry forward as corrective feedback — a gate failure or an
+            // unsuccessful-but-policy-clean result isn't a rule the agent was told and broke.
+            priorViolationMessages = blockedByPolicy
+                    ? violations.stream()
+                            .filter(v -> v.severity() == Severity.BLOCK)
+                            .map(PolicyViolation::message)
+                            .toList()
+                    : List.of();
 
             if (scheduleRetryOrRollback(runId, node, attempt, policy)) {
                 attempt++;

@@ -73,7 +73,7 @@ class ArchitectureAgentTest {
         ArchitectureAgent agent = new ArchitectureAgent(llm, targetAppRoot);
         Node node = node("architecture", Set.of("requirements"));
 
-        AgentResult result = agent.execute(node, seededContext(), 1);
+        AgentResult result = agent.execute(node, seededContext(), 1, List.of());
 
         assertTrue(result.success());
         assertEquals(AgentType.ARCHITECTURE, agent.type());
@@ -88,7 +88,7 @@ class ArchitectureAgentTest {
         Node node = node("architecture", Set.of("requirements"));
         RunContext ctx = seededContext();
 
-        assertThrows(OrchestrationException.class, () -> agent.execute(node, ctx, 1));
+        assertThrows(OrchestrationException.class, () -> agent.execute(node, ctx, 1, List.of()));
     }
 
     @Test
@@ -106,7 +106,7 @@ class ArchitectureAgentTest {
         Node node = node("architecture", Set.of("requirements"));
         RunContext ctx = seededContext();
 
-        AgentResult result = agent.execute(node, ctx, 1);
+        AgentResult result = agent.execute(node, ctx, 1, List.of());
 
         assertEquals(1, result.decisions().size());
         Decision decision = result.decisions().get(0);
