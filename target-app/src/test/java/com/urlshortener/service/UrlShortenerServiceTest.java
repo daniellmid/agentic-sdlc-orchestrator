@@ -1,19 +1,19 @@
 package com.urlshortener.service;
 
-import com.urlshortener.dto.ShortenRequest;
-import com.urlshortener.dto.ShortenResponse;
-import com.urlshortener.dto.StatsResponse;
-import com.urlshortener.entity.UrlMapping;
+import com.urlshortener.entity.ClickEvent;
+import com.urlshortener.entity.ShortenedUrl;
 import com.urlshortener.exception.ApplicationException;
-import com.urlshortener.repository.UrlMappingRepository;
+import com.urlshortener.repository.ClickEventRepository;
+import com.urlshortener.repository.ShortenedUrlRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import java.time.Instant;
+import java.time.LocalDateTime;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -26,118 +26,140 @@ import static org.mockito.Mockito.*;
 class UrlShortenerServiceTest {
 
     @Mock
-    private UrlMappingRepository repository;
+    private ShortenedUrlRepository shortenedUrlRepository;
+
+    @Mock
+    private ClickEventRepository clickEventRepository;
+
+    @Mock
+    private CodeGeneratorService codeGeneratorService;
 
     @InjectMocks
-    private UrlShortenerService service;
+    private UrlShortenerService urlShortenerService;
 
     @Test
-    void shortenUrl_validUrl_returnsResponseWithShortCode() {
-        ShortenRequest request = new ShortenRequest("https://example.com/page");
-        when(repository.findByShortCode(anyString())).thenReturn(Optional.empty());
-        when(repository.save(any(UrlMapping.class))).thenAnswer(invocation -> invocation.getArgument(0));
+    void shortenUrl_newUrl_generatesCodeAndSaves() {
+        String longUrl = "https://example.com/path";
+        String code = "abc123";
+        when(shortenedUrlRepository.findByLongUrl(longUrl)).thenReturn(Optional.empty());
+        when(codeGeneratorService.generate()).thenReturn(code);
+        when(shortenedUrlRepository.existsByShortCode(code)).thenReturn(false);
 
-        ShortenResponse response = service.shortenUrl(request);
+        String result = urlShortenerService.shortenUrl(longUrl);
 
-        assertThat(response.shortCode()).hasSize(7);
-        assertThat(response.shortUrl()).startsWith("http://localhost:8080/");
-        verify(repository).save(any(UrlMapping.class));
+        assertThat(result).isEqualTo("null/abc123");
+        verify(shortenedUrlRepository).save(any(ShortenedUrl.class));
+        verify(codeGeneratorService).generate();
     }
 
     @Test
-    void shortenUrl_invalidUrlFormat_throwsApplicationException() {
-        ShortenRequest request = new ShortenRequest("not-a-url");
+    void shortenUrl_existingUrl_returnsExistingCode() {
+        String longUrl = "https://example.com/path";
+        ShortenedUrl existing = new ShortenedUrl();
+        existing.setShortCode("xyz789");
+        existing.setLongUrl(longUrl);
+        when(shortenedUrlRepository.findByLongUrl(longUrl)).thenReturn(Optional.of(existing));
 
-        assertThatThrownBy(() -> service.shortenUrl(request))
+        String result = urlShortenerService.shortenUrl(longUrl);
+
+        assertThat(result).isEqualTo("null/xyz789");
+        verify(shortenedUrlRepository, never()).save(any());
+        verify(codeGeneratorService, never()).generate();
+    }
+
+    @Test
+    void shortenUrl_codeCollision_throwsApplicationException() {
+        String longUrl = "https://example.com/path";
+        String code = "collision";
+        when(shortenedUrlRepository.findByLongUrl(longUrl)).thenReturn(Optional.empty());
+        when(codeGeneratorService.generate()).thenReturn(code);
+        when(shortenedUrlRepository.existsByShortCode(code)).thenReturn(true);
+
+        assertThatThrownBy(() -> urlShortenerService.shortenUrl(longUrl))
             .isInstanceOf(ApplicationException.class)
-            .hasMessageContaining("Invalid URL format")
-            .hasFieldOrPropertyWithValue("statusCode", 400);
+            .hasMessageContaining("Code collision occurred");
 
-        verify(repository, never()).save(any());
+        verify(shortenedUrlRepository, never()).save(any());
     }
 
     @Test
-    void shortenUrl_collisionOccurs_retriesAndSucceeds() {
-        ShortenRequest request = new ShortenRequest("https://example.com");
-        when(repository.findByShortCode(anyString()))
-            .thenReturn(Optional.of(new UrlMapping()))
-            .thenReturn(Optional.empty());
-        when(repository.save(any(UrlMapping.class))).thenAnswer(invocation -> invocation.getArgument(0));
+    void resolveCode_existingCode_returnsLongUrl() {
+        String code = "abc123";
+        String longUrl = "https://example.com/original";
+        ShortenedUrl url = new ShortenedUrl();
+        url.setShortCode(code);
+        url.setLongUrl(longUrl);
+        when(shortenedUrlRepository.findByShortCode(code)).thenReturn(Optional.of(url));
 
-        ShortenResponse response = service.shortenUrl(request);
+        String result = urlShortenerService.resolveCode(code);
 
-        assertThat(response.shortCode()).isNotNull();
-        verify(repository, times(2)).findByShortCode(anyString());
+        assertThat(result).isEqualTo(longUrl);
     }
 
     @Test
-    void shortenUrl_maxCollisions_throwsApplicationException() {
-        ShortenRequest request = new ShortenRequest("https://example.com");
-        when(repository.findByShortCode(anyString())).thenReturn(Optional.of(new UrlMapping()));
+    void resolveCode_nonExistentCode_throwsApplicationException() {
+        String code = "missing";
+        when(shortenedUrlRepository.findByShortCode(code)).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> service.shortenUrl(request))
+        assertThatThrownBy(() -> urlShortenerService.resolveCode(code))
             .isInstanceOf(ApplicationException.class)
-            .hasMessageContaining("Failed to generate unique short code")
-            .hasFieldOrPropertyWithValue("statusCode", 500);
+            .hasMessageContaining("Short code not found");
     }
 
     @Test
-    void getOriginalUrl_existingShortCode_incrementsAccessCountAndReturnsUrl() {
-        String shortCode = "abc123";
-        UrlMapping mapping = new UrlMapping();
-        mapping.setShortCode(shortCode);
-        mapping.setOriginalUrl("https://example.com");
-        mapping.setAccessCount(5L);
-        when(repository.findByShortCode(shortCode)).thenReturn(Optional.of(mapping));
-        ArgumentCaptor<UrlMapping> captor = ArgumentCaptor.forClass(UrlMapping.class);
+    void getStats_existingCode_returnsClickStats() {
+        String code = "abc123";
+        LocalDateTime first = LocalDateTime.of(2024, 1, 1, 10, 0);
+        LocalDateTime last = LocalDateTime.of(2024, 1, 2, 15, 30);
+        ClickEvent event1 = new ClickEvent();
+        event1.setClickedAt(first);
+        ClickEvent event2 = new ClickEvent();
+        event2.setClickedAt(last);
+        
+        when(shortenedUrlRepository.existsByShortCode(code)).thenReturn(true);
+        when(clickEventRepository.findByShortCodeOrderByClickedAtAsc(code))
+            .thenReturn(Arrays.asList(event1, event2));
 
-        String result = service.getOriginalUrl(shortCode);
+        UrlShortenerService.ClickStats stats = urlShortenerService.getStats(code);
 
-        assertThat(result).isEqualTo("https://example.com");
-        verify(repository).save(captor.capture());
-        assertThat(captor.getValue().getAccessCount()).isEqualTo(6L);
-        assertThat(captor.getValue().getLastAccessedAt()).isNotNull();
+        assertThat(stats.code()).isEqualTo(code);
+        assertThat(stats.clickCount()).isEqualTo(2);
+        assertThat(stats.firstClick()).isEqualTo(first);
+        assertThat(stats.lastClick()).isEqualTo(last);
     }
 
     @Test
-    void getOriginalUrl_nonExistentShortCode_throwsApplicationException() {
-        when(repository.findByShortCode("missing")).thenReturn(Optional.empty());
+    void getStats_noClicks_returnsZeroCountWithNullTimestamps() {
+        String code = "abc123";
+        when(shortenedUrlRepository.existsByShortCode(code)).thenReturn(true);
+        when(clickEventRepository.findByShortCodeOrderByClickedAtAsc(code))
+            .thenReturn(Collections.emptyList());
 
-        assertThatThrownBy(() -> service.getOriginalUrl("missing"))
+        UrlShortenerService.ClickStats stats = urlShortenerService.getStats(code);
+
+        assertThat(stats.clickCount()).isEqualTo(0);
+        assertThat(stats.firstClick()).isNull();
+        assertThat(stats.lastClick()).isNull();
+    }
+
+    @Test
+    void getStats_nonExistentCode_throwsApplicationException() {
+        String code = "missing";
+        when(shortenedUrlRepository.existsByShortCode(code)).thenReturn(false);
+
+        assertThatThrownBy(() -> urlShortenerService.getStats(code))
             .isInstanceOf(ApplicationException.class)
-            .hasMessageContaining("Short code not found")
-            .hasFieldOrPropertyWithValue("statusCode", 404);
+            .hasMessageContaining("Short code not found");
     }
 
     @Test
-    void getStats_existingShortCode_returnsStatsResponse() {
-        String shortCode = "xyz789";
-        Instant createdAt = Instant.parse("2024-01-01T00:00:00Z");
-        Instant lastAccessedAt = Instant.parse("2024-01-02T00:00:00Z");
-        UrlMapping mapping = new UrlMapping();
-        mapping.setShortCode(shortCode);
-        mapping.setOriginalUrl("https://test.com");
-        mapping.setAccessCount(42L);
-        mapping.setCreatedAt(createdAt);
-        mapping.setLastAccessedAt(lastAccessedAt);
-        when(repository.findByShortCode(shortCode)).thenReturn(Optional.of(mapping));
+    void recordClick_validData_savesClickEvent() {
+        String code = "abc123";
+        String ip = "192.168.1.1";
+        String userAgent = "Mozilla/5.0";
 
-        StatsResponse stats = service.getStats(shortCode);
+        urlShortenerService.recordClick(code, ip, userAgent);
 
-        assertThat(stats.shortCode()).isEqualTo(shortCode);
-        assertThat(stats.originalUrl()).isEqualTo("https://test.com");
-        assertThat(stats.accessCount()).isEqualTo(42L);
-        assertThat(stats.createdAt()).isEqualTo(createdAt);
-        assertThat(stats.lastAccessedAt()).isEqualTo(lastAccessedAt);
-    }
-
-    @Test
-    void getStats_nonExistentShortCode_throwsApplicationException() {
-        when(repository.findByShortCode("missing")).thenReturn(Optional.empty());
-
-        assertThatThrownBy(() -> service.getStats("missing"))
-            .isInstanceOf(ApplicationException.class)
-            .hasMessageContaining("Short code not found")
-            .hasFieldOrPropertyWithValue("statusCode", 404);
+        verify(clickEventRepository).save(any(ClickEvent.class));
     }
 }

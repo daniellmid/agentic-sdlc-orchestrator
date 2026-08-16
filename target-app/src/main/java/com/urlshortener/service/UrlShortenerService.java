@@ -1,107 +1,100 @@
 package com.urlshortener.service;
 
-import com.urlshortener.entity.UrlMapping;
-import com.urlshortener.dto.ShortenRequest;
-import com.urlshortener.dto.ShortenResponse;
-import com.urlshortener.dto.StatsResponse;
-import com.urlshortener.repository.UrlMappingRepository;
+import com.urlshortener.entity.ClickEvent;
+import com.urlshortener.entity.ShortenedUrl;
 import com.urlshortener.exception.ApplicationException;
+import com.urlshortener.repository.ClickEventRepository;
+import com.urlshortener.repository.ShortenedUrlRepository;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.retry.annotation.Backoff;
+import org.springframework.retry.annotation.Retryable;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.security.SecureRandom;
-import java.time.Instant;
-import java.util.regex.Pattern;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Optional;
 
 @Service
 public class UrlShortenerService {
-    private static final String BASE62_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-    private static final int SHORT_CODE_LENGTH = 7;
-    private static final int MAX_COLLISION_RETRIES = 5;
-    private static final Pattern URL_PATTERN = Pattern.compile(
-        "^https?://[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}(/.*)?$"
-    );
-    
-    private final UrlMappingRepository repository;
-    private final SecureRandom secureRandom;
 
-    public UrlShortenerService(UrlMappingRepository repository) {
-        this.repository = repository;
-        this.secureRandom = new SecureRandom();
+    private final ShortenedUrlRepository shortenedUrlRepository;
+    private final ClickEventRepository clickEventRepository;
+    private final CodeGeneratorService codeGeneratorService;
+    private final String baseUrl;
+
+    public UrlShortenerService(
+            ShortenedUrlRepository shortenedUrlRepository,
+            ClickEventRepository clickEventRepository,
+            CodeGeneratorService codeGeneratorService,
+            @Value("${app.shortener.baseUrl}") String baseUrl) {
+        this.shortenedUrlRepository = shortenedUrlRepository;
+        this.clickEventRepository = clickEventRepository;
+        this.codeGeneratorService = codeGeneratorService;
+        this.baseUrl = baseUrl;
     }
 
     @Transactional
-    public ShortenResponse shortenUrl(ShortenRequest request) {
-        if (!isValidUrl(request.getUrl())) {
-            throw new ApplicationException("Invalid URL format", 400);
+    @Retryable(
+        retryFor = {ApplicationException.class},
+        maxAttempts = 3,
+        backoff = @Backoff(delay = 100)
+    )
+    public String shortenUrl(String longUrl) {
+        Optional<ShortenedUrl> existing = shortenedUrlRepository.findByLongUrl(longUrl);
+        if (existing.isPresent()) {
+            return buildShortUrl(existing.get().getShortCode());
         }
 
-        String shortCode = generateUniqueShortCode();
-        
-        UrlMapping mapping = new UrlMapping();
-        mapping.setShortCode(shortCode);
-        mapping.setOriginalUrl(request.getUrl());
-        mapping.setAccessCount(0L);
-        mapping.setCreatedAt(Instant.now());
-        
-        repository.save(mapping);
-        
-        return new ShortenResponse(buildShortUrl(shortCode), shortCode);
-    }
+        String code = codeGeneratorService.generate();
+        if (shortenedUrlRepository.existsByShortCode(code)) {
+            throw new ApplicationException("Code collision occurred, retrying");
+        }
 
-    @Transactional
-    public String getOriginalUrl(String shortCode) {
-        UrlMapping mapping = repository.findByShortCode(shortCode)
-            .orElseThrow(() -> new ApplicationException("Short code not found", 404));
-        
-        mapping.setAccessCount(mapping.getAccessCount() + 1);
-        mapping.setLastAccessedAt(Instant.now());
-        repository.save(mapping);
-        
-        return mapping.getOriginalUrl();
+        ShortenedUrl shortened = new ShortenedUrl();
+        shortened.setShortCode(code);
+        shortened.setLongUrl(longUrl);
+        shortened.setCreatedAt(LocalDateTime.now());
+        shortenedUrlRepository.save(shortened);
+
+        return buildShortUrl(code);
     }
 
     @Transactional(readOnly = true)
-    public StatsResponse getStats(String shortCode) {
-        UrlMapping mapping = repository.findByShortCode(shortCode)
-            .orElseThrow(() -> new ApplicationException("Short code not found", 404));
-        
-        return new StatsResponse(
-            mapping.getShortCode(),
-            mapping.getOriginalUrl(),
-            mapping.getAccessCount(),
-            mapping.getCreatedAt(),
-            mapping.getLastAccessedAt()
-        );
+    public String resolveCode(String code) {
+        ShortenedUrl url = shortenedUrlRepository.findByShortCode(code)
+            .orElseThrow(() -> new ApplicationException("Short code not found: " + code));
+        return url.getLongUrl();
     }
 
-    private String generateUniqueShortCode() {
-        for (int attempt = 0; attempt < MAX_COLLISION_RETRIES; attempt++) {
-            String shortCode = generateShortCode();
-            if (!repository.findByShortCode(shortCode).isPresent()) {
-                return shortCode;
-            }
+    @Async("clickTrackingExecutor")
+    public void recordClick(String code, String ipAddress, String userAgent) {
+        ClickEvent event = new ClickEvent();
+        event.setShortCode(code);
+        event.setClickedAt(LocalDateTime.now());
+        event.setIpAddress(ipAddress);
+        event.setUserAgent(userAgent);
+        clickEventRepository.save(event);
+    }
+
+    @Transactional(readOnly = true)
+    public ClickStats getStats(String code) {
+        if (!shortenedUrlRepository.existsByShortCode(code)) {
+            throw new ApplicationException("Short code not found: " + code);
         }
-        throw new ApplicationException("Failed to generate unique short code", 500);
+
+        List<ClickEvent> events = clickEventRepository.findByShortCodeOrderByClickedAtAsc(code);
+        long count = events.size();
+        LocalDateTime firstClick = events.isEmpty() ? null : events.get(0).getClickedAt();
+        LocalDateTime lastClick = events.isEmpty() ? null : events.get(events.size() - 1).getClickedAt();
+
+        return new ClickStats(code, count, firstClick, lastClick);
     }
 
-    private String generateShortCode() {
-        long randomValue = secureRandom.nextLong() & Long.MAX_VALUE;
-        StringBuilder sb = new StringBuilder(SHORT_CODE_LENGTH);
-        
-        for (int i = 0; i < SHORT_CODE_LENGTH; i++) {
-            sb.append(BASE62_CHARS.charAt((int)(randomValue % 62)));
-            randomValue /= 62;
-        }
-        
-        return sb.toString();
+    private String buildShortUrl(String code) {
+        return baseUrl + "/" + code;
     }
 
-    private boolean isValidUrl(String url) {
-        return url != null && URL_PATTERN.matcher(url).matches();
-    }
-
-    private String buildShortUrl(String shortCode) {
-        return "http://localhost:8080/" + shortCode;
-    }
+    public record ClickStats(String code, long clickCount, LocalDateTime firstClick, LocalDateTime lastClick) {}
 }

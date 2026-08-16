@@ -1,50 +1,62 @@
-# Component Design
+# Component Design: URL Shortener
 
 ## Architecture Overview
 Layered architecture with clear separation of concerns:
-- **Controller Layer**: REST endpoints
-- **Service Layer**: Business logic
-- **Repository Layer**: Data access
-- **Model Layer**: Domain entities
+- **REST Controllers** (presentation layer)
+- **Service Layer** (business logic)
+- **Repository Layer** (data access)
+- **Entity Models** (domain)
 
-## Components
+## Core Components
 
 ### 1. UrlShortenerController
-- Handles HTTP requests for all three endpoints
-- Maps to service layer operations
-- Returns appropriate HTTP status codes
+- `POST /api/shorten` - Creates shortened URL
+- `GET /{code}` - Redirects to original URL
+- `GET /api/stats/{code}` - Returns click statistics
 
 ### 2. UrlShortenerService
-- **shortenUrl()**: Generates short code, persists mapping
-- **getOriginalUrl()**: Retrieves URL and increments access count
-- **getStats()**: Retrieves URL statistics
-- Short code generation using Base62 encoding of random long
+- `shortenUrl(String longUrl)` - Generates short code, handles collisions
+- `resolveCode(String code)` - Retrieves original URL
+- `recordClick(String code, ClickMetadata)` - Stores click event
+- `getStats(String code)` - Aggregates click statistics
 
-### 3. UrlMappingRepository
-- JPA repository extending JpaRepository
-- Custom query methods: findByShortCode()
+### 3. CodeGeneratorService
+- `generate()` - Produces random 6-char base62 codes
+- `validateCode(String)` - Ensures code format compliance
 
-### 4. UrlMapping (Entity)
-- Fields: id, shortCode, originalUrl, accessCount, createdAt, lastAccessedAt
-- JPA annotations for H2 persistence
+### 4. Repositories
+- `ShortenedUrlRepository extends JpaRepository<ShortenedUrl, Long>`
+- `ClickEventRepository extends JpaRepository<ClickEvent, Long>`
 
-### 5. DTOs
-- **ShortenRequest**: { "url": "string" }
-- **ShortenResponse**: { "shortUrl": "string", "shortCode": "string" }
-- **StatsResponse**: { "shortCode": "string", "originalUrl": "string", "accessCount": long, "createdAt": timestamp, "lastAccessedAt": timestamp }
+### 5. Entities
+- **ShortenedUrl**: id, shortCode (unique index), longUrl, createdAt
+- **ClickEvent**: id, shortCode, clickedAt, ipAddress, userAgent
+
+## Data Flow
+
+### Shorten Flow
+1. Controller validates input URL
+2. Service checks if URL already exists (optional deduplication)
+3. Generate code, retry on collision (max 3 attempts)
+4. Persist ShortenedUrl entity
+5. Return short URL: `{baseUrl}/{code}`
+
+### Redirect Flow
+1. Controller extracts code from path
+2. Service queries ShortenedUrl by code
+3. If found, record ClickEvent asynchronously
+4. Return 302 redirect to longUrl
+5. If not found, return 404
+
+### Stats Flow
+1. Controller receives code
+2. Service queries ClickEvent records by code
+3. Aggregate count, first/last click timestamps
+4. Return statistics DTO
 
 ## Key Design Decisions
-- Short code: 7-character Base62 (3.5 trillion combinations)
-- Collision handling: Retry generation up to 5 times
-- URL validation: Basic regex pattern matching
-- Duplicate URLs: Generate new short code each time
-- Redirect: HTTP 302 (temporary) to allow stats tracking
-- Stats endpoint: GET /api/stats/{shortCode}
-- Case-sensitive short codes
-- No expiration/TTL
-
-## Error Handling
-- Invalid URL: 400 Bad Request
-- Short code not found: 404 Not Found
-- Server errors: 500 Internal Server Error
-- Standard JSON error format: { "error": "message", "timestamp": "ISO-8601" }
+- **No authentication**: Public API for MVP
+- **No expiration**: Links permanent unless manually deleted
+- **Async click tracking**: Non-blocking redirect response
+- **Single-node deployment**: H2 file-based sufficient for prototype
+- **No custom codes**: Auto-generation only for simplicity

@@ -1,82 +1,71 @@
 # URL Shortener Service
 
 ## Overview
-Spring Boot 3.x REST API for URL shortening with H2 in-memory database.
+A Spring Boot 3.x application that shortens URLs, tracks click events, and provides analytics.
 
 ## Technology Stack
-- Java 17
-- Spring Boot 3.x
-- Gradle
-- H2 Database (in-memory)
-- Base62 encoding for short codes
+- **Language**: Java 17
+- **Framework**: Spring Boot 3.x
+- **Build Tool**: Gradle
+- **Database**: H2 (file-based persistence)
+- **Code Generation**: Random 6-character base62 with collision retry
+
+## Core Features
+1. **URL Shortening**: Accepts long URLs, returns shortened versions
+2. **Redirect**: 302 temporary redirect from short code to original URL
+3. **Click Tracking**: Asynchronous event recording (IP, User-Agent, timestamp)
+4. **Analytics**: Per-code click statistics with first/last click timestamps
+5. **Deduplication**: Optional reuse of existing short codes for identical long URLs
+
+## Configuration
+Set `app.shortener.baseUrl` in `application.properties` to your deployment domain:
+```properties
+app.shortener.baseUrl=https://short.example.com
+```
 
 ## API Endpoints
-
-### Shorten URL
-```
-POST /api/shorten
-Content-Type: application/json
-
-{"url": "https://example.com/long-path"}
-```
-Returns 201 with `{"shortUrl": "http://localhost:8080/abc1234", "shortCode": "abc1234"}`
-
-### Redirect
-```
-GET /{shortCode}
-```
-Returns 302 redirect to original URL. Increments access count.
-
-### Statistics
-```
-GET /api/stats/{shortCode}
-```
-Returns JSON with accessCount, createdAt, lastAccessedAt, originalUrl.
-
-## Building & Running
-```bash
-./gradlew clean build
-./gradlew bootRun
-```
-Service runs on http://localhost:8080
-
-## Key Implementation Details
-- **Short Code Generation**: 7-character Base62 (SecureRandom), ~3.5 trillion combinations
-- **Collision Handling**: Retry up to 5 times on duplicate short code
-- **Access Tracking**: Atomic increment via @Transactional service method
-- **URL Validation**: Regex for http/https with basic domain structure
-- **Duplicate URLs**: Always creates new short code (no deduplication)
+- `POST /api/shorten` - Create short URL (request body: `{"longUrl": "..."}`, response: short URL string)
+- `GET /{code}` - Redirect to original URL (302 status)
+- `GET /api/stats/{code}` - Retrieve click statistics
 
 ## Database Schema
-```
-UrlMapping:
-  id (Long, PK)
-  shortCode (String, unique index)
-  originalUrl (String)
-  accessCount (Long)
-  createdAt (Instant)
-  lastAccessedAt (Instant)
-```
+- **ShortenedUrl**: `id`, `shortCode` (unique indexed), `longUrl`, `createdAt`
+- **ClickEvent**: `id`, `shortCode` (composite indexed with `clickedAt`), `ipAddress`, `userAgent`, `clickedAt`
+
+## Operational Characteristics
+- **Collision Handling**: Up to 3 retry attempts with 100ms backoff (architecture-decision-0)
+- **Click Recording**: Non-blocking async writes to separate thread pool (architecture-decision-1)
+- **Proxy Support**: X-Forwarded-For header parsing for client IP extraction (implementation-decision-2)
+- **Data Persistence**: File-based H2 survives restarts (requirements-decision-0)
 
 ## Known Limitations
-1. **In-Memory Only**: H2 data lost on restart (no persistence configuration)
-2. **Single Instance**: No distributed coordination for short code generation
-3. **Hardcoded Base URL**: localhost:8080 in buildShortUrl() method
-4. **No Expiration**: URLs never expire or get cleaned up
-5. **No Rate Limiting**: Vulnerable to abuse/exhaustion attacks
-6. **No Custom Aliases**: Cannot specify custom short codes
-7. **No URL Deduplication**: Same URL shortened multiple times creates duplicate entries
-8. **Basic URL Validation**: Accepts only http/https, rejects other valid schemes
-9. **No HTTPS**: Service runs on HTTP only
-10. **Race Condition Risk**: Access count updates may lose increments under high concurrency
+1. **Code Space Exhaustion**: 62^6 ≈ 56B codes; no monitoring for depletion threshold
+2. **Click Analytics Accuracy**: Async recording may lose events on JVM crash before commit
+3. **Reverse Proxy Dependency**: IP tracking assumes `X-Forwarded-For` presence; direct access yields proxy IP
+4. **Single-Node Design**: H2 file mode prevents horizontal scaling without migration
+5. **URL Deduplication Race**: Concurrent identical requests may create duplicate codes (optional feature)
+6. **No TTL/Expiration**: Short URLs never expire; unbounded database growth
+7. **Base URL Externalization**: Incorrect `baseUrl` config produces unusable short URLs
+8. **302 vs 301**: Temporary redirects prevent browser caching, increasing load (requirements-decision-1)
 
-## Error Handling
-- 400: Invalid URL format
-- 404: Short code not found
-- 500: Failed to generate unique short code after 5 retries
+## Build & Run
+```bash
+./gradlew bootRun
+# Or build JAR:
+./gradlew build
+java -jar build/libs/url-shortener-0.0.1-SNAPSHOT.jar
+```
 
 ## Testing
-H2 console available at http://localhost:8080/h2-console (if enabled in application.properties)
+Unit and integration tests cover:
+- Code generation collision scenarios
+- Async click tracking verification
+- Stats aggregation correctness
+- Exception handling for missing codes
 
-## Production Readiness
-**NOT PRODUCTION-READY**: See RELEASE_CHECKLIST.md and RISK_REGISTER.md before deployment.
+## Future Enhancements
+- Custom short code aliases
+- Expiration policies with TTL
+- PostgreSQL/MySQL production database
+- Rate limiting per IP
+- Admin dashboard for URL management

@@ -1,108 +1,130 @@
 package com.urlshortener.service;
 
-import com.urlshortener.dto.ShortenRequest;
-import com.urlshortener.dto.ShortenResponse;
-import com.urlshortener.dto.StatsResponse;
+import com.urlshortener.entity.ClickEvent;
+import com.urlshortener.entity.ShortenedUrl;
 import com.urlshortener.exception.ApplicationException;
-import com.urlshortener.repository.UrlMappingRepository;
+import com.urlshortener.repository.ClickEventRepository;
+import com.urlshortener.repository.ShortenedUrlRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
-import org.springframework.context.annotation.Import;
-import org.springframework.test.context.ActiveProfiles;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@DataJpaTest
-@Import(UrlShortenerService.class)
-@ActiveProfiles("test")
+@SpringBootTest
+@TestPropertySource(properties = {
+    "app.shortener.baseUrl=http://short.test",
+    "spring.jpa.hibernate.ddl-auto=create-drop"
+})
+@Transactional
 class UrlShortenerServiceIntegrationTest {
 
     @Autowired
-    private UrlMappingRepository repository;
+    private UrlShortenerService urlShortenerService;
 
     @Autowired
-    private UrlShortenerService service;
+    private ShortenedUrlRepository shortenedUrlRepository;
+
+    @Autowired
+    private ClickEventRepository clickEventRepository;
 
     @BeforeEach
     void setUp() {
-        repository.deleteAll();
+        clickEventRepository.deleteAll();
+        shortenedUrlRepository.deleteAll();
     }
 
     @Test
-    void shortenUrl_validUrl_persistsAndRetrievesCorrectly() {
-        ShortenRequest request = new ShortenRequest("https://example.com/test");
+    void shortenUrl_newUrl_persistsAndReturnsShortUrl() {
+        String longUrl = "https://example.com/very/long/path";
 
-        ShortenResponse response = service.shortenUrl(request);
-        String originalUrl = service.getOriginalUrl(response.shortCode());
+        String shortUrl = urlShortenerService.shortenUrl(longUrl);
 
-        assertThat(originalUrl).isEqualTo("https://example.com/test");
-        assertThat(repository.findByShortCode(response.shortCode())).isPresent();
+        assertThat(shortUrl).startsWith("http://short.test/");
+        String code = shortUrl.substring(shortUrl.lastIndexOf('/') + 1);
+        assertThat(code).hasSize(6);
+        
+        ShortenedUrl saved = shortenedUrlRepository.findByShortCode(code).orElseThrow();
+        assertThat(saved.getLongUrl()).isEqualTo(longUrl);
+        assertThat(saved.getCreatedAt()).isNotNull();
     }
 
     @Test
-    void getOriginalUrl_multipleAccesses_incrementsAccessCountCorrectly() {
-        ShortenRequest request = new ShortenRequest("https://example.com");
-        ShortenResponse response = service.shortenUrl(request);
+    void shortenUrl_duplicateLongUrl_returnsExistingShortUrl() {
+        String longUrl = "https://example.com/duplicate";
+        String firstShortUrl = urlShortenerService.shortenUrl(longUrl);
+        String secondShortUrl = urlShortenerService.shortenUrl(longUrl);
 
-        service.getOriginalUrl(response.shortCode());
-        service.getOriginalUrl(response.shortCode());
-        service.getOriginalUrl(response.shortCode());
-        StatsResponse stats = service.getStats(response.shortCode());
-
-        assertThat(stats.accessCount()).isEqualTo(3L);
-        assertThat(stats.lastAccessedAt()).isNotNull();
+        assertThat(firstShortUrl).isEqualTo(secondShortUrl);
+        assertThat(shortenedUrlRepository.findAll()).hasSize(1);
     }
 
     @Test
-    void shortenUrl_duplicateUrls_generatesUniqueShortCodes() {
-        ShortenRequest request = new ShortenRequest("https://example.com");
+    void resolveCode_validCode_returnsOriginalUrl() {
+        String longUrl = "https://example.com/resolve-test";
+        String shortUrl = urlShortenerService.shortenUrl(longUrl);
+        String code = shortUrl.substring(shortUrl.lastIndexOf('/') + 1);
 
-        ShortenResponse response1 = service.shortenUrl(request);
-        ShortenResponse response2 = service.shortenUrl(request);
+        String resolved = urlShortenerService.resolveCode(code);
 
-        assertThat(response1.shortCode()).isNotEqualTo(response2.shortCode());
-        assertThat(repository.count()).isEqualTo(2);
+        assertThat(resolved).isEqualTo(longUrl);
     }
 
     @Test
-    void getStats_afterShorteningAndAccessing_returnsAccurateStats() {
-        ShortenRequest request = new ShortenRequest("https://test.com/page");
-        ShortenResponse response = service.shortenUrl(request);
-        service.getOriginalUrl(response.shortCode());
-
-        StatsResponse stats = service.getStats(response.shortCode());
-
-        assertThat(stats.shortCode()).isEqualTo(response.shortCode());
-        assertThat(stats.originalUrl()).isEqualTo("https://test.com/page");
-        assertThat(stats.accessCount()).isEqualTo(1L);
-        assertThat(stats.createdAt()).isNotNull();
-        assertThat(stats.lastAccessedAt()).isNotNull();
-        assertThat(stats.lastAccessedAt()).isAfter(stats.createdAt());
-    }
-
-    @Test
-    void getOriginalUrl_deletedShortCode_throwsApplicationException() {
-        ShortenRequest request = new ShortenRequest("https://example.com");
-        ShortenResponse response = service.shortenUrl(request);
-        repository.deleteAll();
-
-        assertThatThrownBy(() -> service.getOriginalUrl(response.shortCode()))
+    void resolveCode_invalidCode_throwsException() {
+        assertThatThrownBy(() -> urlShortenerService.resolveCode("invalid"))
             .isInstanceOf(ApplicationException.class)
             .hasMessageContaining("Short code not found");
     }
 
     @Test
-    void shortenUrl_variousValidUrlFormats_persistsAllCorrectly() {
-        ShortenResponse resp1 = service.shortenUrl(new ShortenRequest("http://example.com"));
-        ShortenResponse resp2 = service.shortenUrl(new ShortenRequest("https://sub.example.co.uk/path"));
-        ShortenResponse resp3 = service.shortenUrl(new ShortenRequest("https://example.io/path?query=1"));
+    void recordClick_validCode_persistsClickEvent() throws InterruptedException {
+        String longUrl = "https://example.com/click-test";
+        String shortUrl = urlShortenerService.shortenUrl(longUrl);
+        String code = shortUrl.substring(shortUrl.lastIndexOf('/') + 1);
 
-        assertThat(service.getOriginalUrl(resp1.shortCode())).isEqualTo("http://example.com");
-        assertThat(service.getOriginalUrl(resp2.shortCode())).isEqualTo("https://sub.example.co.uk/path");
-        assertThat(service.getOriginalUrl(resp3.shortCode())).isEqualTo("https://example.io/path?query=1");
-        assertThat(repository.count()).isEqualTo(3);
+        urlShortenerService.recordClick(code, "192.168.1.1", "TestAgent/1.0");
+        Thread.sleep(200);
+
+        ClickEvent saved = clickEventRepository.findByShortCodeOrderByClickedAtAsc(code).get(0);
+        assertThat(saved.getShortCode()).isEqualTo(code);
+        assertThat(saved.getIpAddress()).isEqualTo("192.168.1.1");
+        assertThat(saved.getUserAgent()).isEqualTo("TestAgent/1.0");
+    }
+
+    @Test
+    void getStats_multipleClicks_calculatesCorrectStats() throws InterruptedException {
+        String longUrl = "https://example.com/stats-test";
+        String shortUrl = urlShortenerService.shortenUrl(longUrl);
+        String code = shortUrl.substring(shortUrl.lastIndexOf('/') + 1);
+
+        urlShortenerService.recordClick(code, "192.168.1.1", "Agent1");
+        Thread.sleep(50);
+        urlShortenerService.recordClick(code, "192.168.1.2", "Agent2");
+        Thread.sleep(200);
+
+        UrlShortenerService.ClickStats stats = urlShortenerService.getStats(code);
+
+        assertThat(stats.clickCount()).isEqualTo(2);
+        assertThat(stats.firstClick()).isBefore(stats.lastClick());
+    }
+
+    @Test
+    void getStats_noClicks_returnsEmptyStats() {
+        String longUrl = "https://example.com/no-clicks";
+        String shortUrl = urlShortenerService.shortenUrl(longUrl);
+        String code = shortUrl.substring(shortUrl.lastIndexOf('/') + 1);
+
+        UrlShortenerService.ClickStats stats = urlShortenerService.getStats(code);
+
+        assertThat(stats.clickCount()).isEqualTo(0);
+        assertThat(stats.firstClick()).isNull();
+        assertThat(stats.lastClick()).isNull();
     }
 }
