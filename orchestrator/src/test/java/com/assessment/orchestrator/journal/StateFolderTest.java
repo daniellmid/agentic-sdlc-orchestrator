@@ -10,6 +10,8 @@ import java.time.Instant;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class StateFolderTest {
 
@@ -94,5 +96,44 @@ class StateFolderTest {
         Artifact artifact = run.context().artifacts().get("implementation");
         assertEquals("source", artifact.kind());
         assertEquals("abc123", artifact.contentHash());
+    }
+
+    @Test
+    void foldApprovals_whenGrantsAreScopeDistinct_tracksNodeAndPolicyScopeSeparately() {
+        List<AuditEvent> events = List.of(
+                eventWithDetail(1, "a", EventType.APPROVAL_REQUESTED, 0, "{\"scope\":\"NODE\"}"),
+                eventWithDetail(2, "a", EventType.APPROVAL_GRANTED, 0, "{\"scope\":\"NODE\"}"),
+                eventWithDetail(3, "a", EventType.APPROVAL_REQUESTED, 1, "{\"scope\":\"POLICY\",\"ruleId\":\"CHG-001\"}"),
+                eventWithDetail(4, "a", EventType.APPROVAL_GRANTED, 1, "{\"scope\":\"POLICY\",\"ruleId\":\"CHG-001\"}")
+        );
+
+        ApprovalGrants grants = new StateFolder().foldApprovals(events);
+
+        assertTrue(grants.isNodeApproved("a"));
+        assertTrue(grants.isPolicyApproved("a", "CHG-001"));
+        assertFalse(grants.isPolicyApproved("a", "SEC-004"));
+    }
+
+    @Test
+    void foldApprovals_whenOnlyPolicyScopeGranted_doesNotSatisfyNodeScope() {
+        List<AuditEvent> events = List.of(
+                eventWithDetail(1, "a", EventType.APPROVAL_GRANTED, 1, "{\"scope\":\"POLICY\",\"ruleId\":\"CHG-001\"}")
+        );
+
+        ApprovalGrants grants = new StateFolder().foldApprovals(events);
+
+        assertFalse(grants.isNodeApproved("a"));
+        assertTrue(grants.isPolicyApproved("a", "CHG-001"));
+    }
+
+    @Test
+    void foldApprovals_whenDetailIsLegacyPlainString_treatsItAsNodeScopeGrant() {
+        List<AuditEvent> events = List.of(
+                eventWithDetail(1, "a", EventType.APPROVAL_GRANTED, 0, "awaiting human approval")
+        );
+
+        ApprovalGrants grants = new StateFolder().foldApprovals(events);
+
+        assertTrue(grants.isNodeApproved("a"));
     }
 }

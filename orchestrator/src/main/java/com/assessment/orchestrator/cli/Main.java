@@ -62,7 +62,12 @@ public final class Main {
             Commands:
               run     --scenario <id>                              start a fresh run
               resume  --run <runId>                                 replay journal, continue
-              approve --run <runId> --node <id> [--answer "..."] [--deny --reason "..."]
+              approve --run <runId> --node <id> [--scope NODE|POLICY] [--rule <ruleId>]
+                      [--answer "..."] [--deny --reason "..."]
+                      --scope defaults to whichever request is outstanding for the node
+                      (NODE if it hasn't run yet, POLICY if a policy rule parked it);
+                      --rule is required for --scope POLICY unless it can be inferred
+                      from that outstanding request.
               metrics --run <runId>                                 print RunMetrics
               replay  --run <runId> [--to-seq N]                    print the journal, human-readable
               lineage --run <runId> --decision <id>                 print the derivedFrom chain
@@ -201,26 +206,138 @@ public final class Main {
 
     // ---------- approve ----------
 
+    /**
+     * A node-level ({@code Node.requiresApproval}, checked before the node
+     * ever runs) and a policy-triggered (a REQUIRE_APPROVAL rule, evaluated
+     * after each attempt) approval answer different questions — granting one
+     * must never be mistaken for granting the other, or the run loops:
+     * approve the node, it runs, a policy rule parks it; approve again
+     * without a scope and the old code re-satisfied the node-level check
+     * (already satisfied) while the policy rule — which was never actually
+     * checked against history at all — just re-fired on the next retry.
+     */
     private static int cmdApprove(Map<String, String> options, PrintStream out) {
         String runId = require(options, "run");
         String nodeId = require(options, "node");
         Path journalPath = runJournalPath(runId);
+        List<AuditEvent> history = new JournalReader(journalPath).readAll();
+
+        String scope = options.get("scope");
+        String ruleId = options.get("rule");
+        if (scope == null) {
+            OutstandingApproval outstanding = findOutstandingApproval(history, nodeId)
+                    .orElseThrow(() -> new OrchestrationException(
+                            "No outstanding approval request found for node '" + nodeId + "' in run " + runId
+                                    + " — pass --scope explicitly if you're pre-approving ahead of time"));
+            scope = outstanding.scope();
+            if (ruleId == null) {
+                ruleId = outstanding.ruleId();
+            }
+        }
+        if (!"NODE".equals(scope) && !"POLICY".equals(scope)) {
+            throw new OrchestrationException("--scope must be NODE or POLICY, got '" + scope + "'");
+        }
+        if ("POLICY".equals(scope) && ruleId == null) {
+            throw new OrchestrationException("--rule <ruleId> is required for --scope POLICY");
+        }
+
+        Map<String, Object> scopeDetail = "POLICY".equals(scope)
+                ? Map.of("scope", "POLICY", "ruleId", ruleId)
+                : Map.of("scope", "NODE");
+        String label = "POLICY".equals(scope) ? "POLICY [" + ruleId + "]" : "NODE";
 
         try (JournalWriter writer = new JournalWriter(journalPath)) {
             if (options.containsKey("deny")) {
                 String reason = options.getOrDefault("reason", "");
-                writer.append(runId, nodeId, EventType.APPROVAL_DENIED, 0, Actor.HUMAN, reason, null);
-                out.println("Denied approval for node '" + nodeId + "' (run " + runId + "): " + reason);
+                Map<String, Object> detail = new LinkedHashMap<>(scopeDetail);
+                detail.put("reason", reason);
+                writer.append(runId, nodeId, EventType.APPROVAL_DENIED, 0, Actor.HUMAN, toJson(detail), null);
+                out.println("Denied " + label + " approval for node '" + nodeId + "' (run " + runId + "): "
+                        + reason);
             } else {
                 String answer = options.get("answer");
-                String detail = answer == null ? null : toJson(Map.of("answer", answer));
-                writer.append(runId, nodeId, EventType.APPROVAL_GRANTED, 0, Actor.HUMAN, detail, null);
-                out.println("Approved node '" + nodeId + "' (run " + runId + ")"
+                Map<String, Object> detail = new LinkedHashMap<>(scopeDetail);
+                if (answer != null) {
+                    detail.put("answer", answer);
+                }
+                writer.append(runId, nodeId, EventType.APPROVAL_GRANTED, 0, Actor.HUMAN, toJson(detail), null);
+                out.println("Approved " + label + " for node '" + nodeId + "' (run " + runId + ")"
                         + (answer != null ? " — answer recorded for the next resume" : ""));
             }
             return 0;
         } catch (IOException e) {
             throw new OrchestrationException("Failed to open journal at " + journalPath, e);
+        }
+    }
+
+    private record OutstandingApproval(String scope, String ruleId) {
+    }
+
+    /**
+     * Scans this node's approval events in order, tracking each scope's (or,
+     * for POLICY, each ruleId's) most recent request/resolve state. At most
+     * one is genuinely outstanding at a time in practice — a POLICY request
+     * can't exist until the node has run, which can't happen until any NODE
+     * request is already resolved — but a node can trip more than one
+     * REQUIRE_APPROVAL rule in the same attempt, so POLICY resolution picks
+     * the first still-outstanding ruleId found.
+     */
+    private static java.util.Optional<OutstandingApproval> findOutstandingApproval(
+            List<AuditEvent> history, String nodeId) {
+        ObjectMapper mapper = new ObjectMapper();
+        boolean nodeOutstanding = false;
+        Map<String, Boolean> policyOutstanding = new LinkedHashMap<>();
+
+        for (AuditEvent event : history) {
+            if (!nodeId.equals(event.nodeId())) {
+                continue;
+            }
+            Map<String, Object> detail = parseDetailMap(mapper, event.detail());
+            String scope = detail == null ? "NODE" : String.valueOf(detail.getOrDefault("scope", "NODE"));
+            String ruleId = detail == null ? null : (String) detail.get("ruleId");
+
+            switch (event.type()) {
+                case APPROVAL_REQUESTED -> {
+                    if ("POLICY".equals(scope) && ruleId != null) {
+                        policyOutstanding.put(ruleId, true);
+                    } else {
+                        nodeOutstanding = true;
+                    }
+                }
+                case APPROVAL_GRANTED, APPROVAL_DENIED -> {
+                    if ("POLICY".equals(scope) && ruleId != null) {
+                        policyOutstanding.put(ruleId, false);
+                    } else {
+                        nodeOutstanding = false;
+                    }
+                }
+                default -> {
+                }
+            }
+        }
+
+        if (nodeOutstanding) {
+            return java.util.Optional.of(new OutstandingApproval("NODE", null));
+        }
+        for (Map.Entry<String, Boolean> entry : policyOutstanding.entrySet()) {
+            if (Boolean.TRUE.equals(entry.getValue())) {
+                return java.util.Optional.of(new OutstandingApproval("POLICY", entry.getKey()));
+            }
+        }
+        return java.util.Optional.empty();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> parseDetailMap(ObjectMapper mapper, String detailJson) {
+        if (detailJson == null || detailJson.isBlank()) {
+            return null;
+        }
+        try {
+            return mapper.readValue(detailJson, Map.class);
+        } catch (IOException e) {
+            // Pre-fix journals used a plain string detail ("awaiting human approval"),
+            // not JSON — treat it as scopeless rather than fail the whole lookup.
+            return null;
         }
     }
 

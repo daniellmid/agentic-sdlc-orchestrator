@@ -414,4 +414,74 @@ class ExecutorTest {
         assertTrue(events.stream().noneMatch(e -> e.type() == EventType.NODE_FAILED));
         assertTrue(events.stream().anyMatch(e -> e.type() == EventType.APPROVAL_REQUESTED));
     }
+
+    @Test
+    void run_whenNodeRequiresApprovalAndTripsPolicyApproval_needsTwoDistinctApprovalsThenProceeds()
+            throws IOException {
+        PolicyRule schemaChange = new PolicyRule("CHG-001", "CHANGE_CONTROL", "Schema changes require approval",
+                List.of(AgentType.IMPLEMENTATION), "**/entity/**", "PATH_TOUCHED", null,
+                null, null, null, null, Severity.REQUIRE_APPROVAL, "human reviews schema delta");
+        PolicyEngine policyEngine = new PolicyEngine(List.of(schemaChange));
+        AtomicInteger calls = new AtomicInteger();
+        Agent agent = agent((node, ctx) -> {
+            calls.incrementAndGet();
+            return new AgentResult(true,
+                    List.of(new Artifact("a", "code", "target-app/entity/ShortUrl.java", "hash")),
+                    List.of(), List.of(), "class ShortUrl {}");
+        });
+        Node requiresApprovalNode = new Node("a", AgentType.IMPLEMENTATION, Set.of(), List.of(), List.of(),
+                new RetryPolicy(3, 0L, true), true, ImpactLevel.HIGH);
+        Dag dag = new Dag("s", Map.of("a", requiresApprovalNode));
+        Path journalPath = tempDir.resolve("run.jsonl");
+        Path stopFlag = tempDir.resolve("stop.flag");
+        Map<AgentType, Agent> agents = Map.of(AgentType.IMPLEMENTATION, agent);
+
+        // 1st run: parks on the NODE-level pre-check — the agent never runs.
+        WorkflowRun run1;
+        try (JournalWriter writer = new JournalWriter(journalPath)) {
+            run1 = newExecutor(dag, agents, Map.of(), policyEngine, writer, stopFlag).run("r1", "scenario");
+        }
+        assertEquals(RunStatus.AWAITING_APPROVAL, run1.status());
+        assertEquals(0, calls.get());
+
+        try (JournalWriter writer = new JournalWriter(journalPath)) {
+            writer.append("r1", "a", EventType.APPROVAL_GRANTED, 0, Actor.HUMAN, "{\"scope\":\"NODE\"}", null);
+        }
+
+        // 2nd run (resume): the node-level check now passes, the agent runs, trips
+        // CHG-001, and parks again — this time POLICY-scoped, for that specific rule.
+        WorkflowRun run2;
+        try (JournalWriter writer = new JournalWriter(journalPath)) {
+            run2 = newExecutor(dag, agents, Map.of(), policyEngine, writer, stopFlag).run("r1", "scenario");
+        }
+        assertEquals(RunStatus.AWAITING_APPROVAL, run2.status());
+        assertEquals(1, calls.get());
+
+        try (JournalWriter writer = new JournalWriter(journalPath)) {
+            writer.append("r1", "a", EventType.APPROVAL_GRANTED, 0, Actor.HUMAN,
+                    "{\"scope\":\"POLICY\",\"ruleId\":\"CHG-001\"}", null);
+        }
+
+        // 3rd run (resume): both approvals are now satisfied — proceeds to completion
+        // rather than re-parking on the same already-granted rule.
+        WorkflowRun run3;
+        try (JournalWriter writer = new JournalWriter(journalPath)) {
+            run3 = newExecutor(dag, agents, Map.of(), policyEngine, writer, stopFlag).run("r1", "scenario");
+        }
+        assertEquals(RunStatus.COMPLETED, run3.status());
+        assertEquals(NodeStatus.PASSED, run3.executions().get("a").status());
+        assertEquals(2, calls.get());
+
+        List<AuditEvent> events = new JournalReader(journalPath).readAll();
+        long nodeScopeRequests = events.stream()
+                .filter(e -> e.type() == EventType.APPROVAL_REQUESTED)
+                .filter(e -> e.detail() != null && e.detail().contains("\"scope\":\"NODE\""))
+                .count();
+        long policyScopeRequests = events.stream()
+                .filter(e -> e.type() == EventType.APPROVAL_REQUESTED)
+                .filter(e -> e.detail() != null && e.detail().contains("\"scope\":\"POLICY\""))
+                .count();
+        assertEquals(1, nodeScopeRequests);
+        assertEquals(1, policyScopeRequests);
+    }
 }

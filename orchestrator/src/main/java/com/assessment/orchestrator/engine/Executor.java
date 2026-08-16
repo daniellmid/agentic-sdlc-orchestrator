@@ -10,6 +10,7 @@ import com.assessment.orchestrator.graph.Dag;
 import com.assessment.orchestrator.graph.Node;
 import com.assessment.orchestrator.graph.RetryPolicy;
 import com.assessment.orchestrator.journal.Actor;
+import com.assessment.orchestrator.journal.ApprovalGrants;
 import com.assessment.orchestrator.journal.AuditEvent;
 import com.assessment.orchestrator.journal.EventType;
 import com.assessment.orchestrator.journal.JournalReader;
@@ -114,7 +115,7 @@ public final class Executor {
                 if (!awaitingApproval.isEmpty()) {
                     for (String nodeId : awaitingApproval) {
                         writer.append(runId, nodeId, EventType.APPROVAL_REQUESTED, 0, Actor.SYSTEM,
-                                "awaiting human approval", null);
+                                toJson(Map.of("scope", "NODE")), null);
                     }
                     return folder.fold(reader.readAll());
                 }
@@ -170,8 +171,7 @@ public final class Executor {
         if (!node.requiresApproval()) {
             return false;
         }
-        return history.stream().noneMatch(
-                e -> e.type() == EventType.APPROVAL_GRANTED && node.id().equals(e.nodeId()));
+        return !folder.foldApprovals(history).isNodeApproved(node.id());
     }
 
     /** @return true if this node's attempt parked the whole run awaiting approval. */
@@ -192,6 +192,10 @@ public final class Executor {
         if (!node.entryGateIds().isEmpty()) {
             writer.append(runId, node.id(), EventType.GATE_ENTRY_PASSED, 0, Actor.SYSTEM, null, null);
         }
+
+        // Captured once: no external `approve` can land mid-run() (it only ever runs
+        // between separate process invocations), so this stays valid for every attempt.
+        ApprovalGrants grants = folder.foldApprovals(reader.readAll());
 
         RetryPolicy policy = node.retryPolicy();
         int attempt = 1;
@@ -229,12 +233,21 @@ public final class Executor {
                                 "message", violation.message())),
                         null);
             }
-            boolean requiresApproval = violations.stream().anyMatch(v -> v.severity() == Severity.REQUIRE_APPROVAL);
+            // A rule already granted for this node does not re-block it — without this
+            // check, every retry re-evaluates the same rule against the same kind of
+            // output and re-parks forever, since granting an approval doesn't change
+            // what the rule matches on.
+            List<PolicyViolation> unresolvedApprovals = violations.stream()
+                    .filter(v -> v.severity() == Severity.REQUIRE_APPROVAL)
+                    .filter(v -> !grants.isPolicyApproved(node.id(), v.ruleId()))
+                    .toList();
             boolean blockedByPolicy = violations.stream().anyMatch(v -> v.severity() == Severity.BLOCK);
 
-            if (requiresApproval) {
-                writer.append(runId, node.id(), EventType.APPROVAL_REQUESTED, attempt, Actor.SYSTEM,
-                        "awaiting human approval (policy)", null);
+            if (!unresolvedApprovals.isEmpty()) {
+                for (PolicyViolation violation : unresolvedApprovals) {
+                    writer.append(runId, node.id(), EventType.APPROVAL_REQUESTED, attempt, Actor.SYSTEM,
+                            toJson(Map.of("scope", "POLICY", "ruleId", violation.ruleId())), null);
+                }
                 return true;
             }
 

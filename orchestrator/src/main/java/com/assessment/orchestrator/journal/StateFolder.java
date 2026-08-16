@@ -8,13 +8,16 @@ import com.assessment.orchestrator.state.NodeStatus;
 import com.assessment.orchestrator.state.RunContext;
 import com.assessment.orchestrator.state.RunStatus;
 import com.assessment.orchestrator.state.WorkflowRun;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Rebuilds a {@link WorkflowRun} by folding over the append-only journal.
@@ -119,6 +122,49 @@ public final class StateFolder {
 
         RunContext context = new RunContext(artifacts, decisions);
         return new WorkflowRun(runId, scenarioId, status, null, executions, context);
+    }
+
+    /**
+     * Which approval requests have actually been granted, split by scope —
+     * used by the executor to decide whether a node-level or a
+     * policy-triggered approval requirement is satisfied. The two must never
+     * satisfy each other; see {@link ApprovalGrants}.
+     */
+    public ApprovalGrants foldApprovals(List<AuditEvent> events) {
+        Set<String> nodeScope = new LinkedHashSet<>();
+        Set<ApprovalGrants.PolicyGrant> policyScope = new LinkedHashSet<>();
+        for (AuditEvent event : events) {
+            if (event.type() != EventType.APPROVAL_GRANTED) {
+                continue;
+            }
+            ApprovalDetail detail = parseApprovalDetail(event.detail());
+            if ("POLICY".equals(detail.scope()) && detail.ruleId() != null) {
+                policyScope.add(new ApprovalGrants.PolicyGrant(event.nodeId(), detail.ruleId()));
+            } else {
+                nodeScope.add(event.nodeId());
+            }
+        }
+        return new ApprovalGrants(nodeScope, policyScope);
+    }
+
+    private record ApprovalDetail(String scope, String ruleId) {
+    }
+
+    private ApprovalDetail parseApprovalDetail(String detailJson) {
+        if (detailJson == null || detailJson.isBlank()) {
+            return new ApprovalDetail("NODE", null);
+        }
+        try {
+            JsonNode node = mapper.readTree(detailJson);
+            String scope = node.path("scope").asText("NODE");
+            String ruleId = node.hasNonNull("ruleId") ? node.path("ruleId").asText() : null;
+            return new ApprovalDetail(scope, ruleId);
+        } catch (IOException e) {
+            // Pre-fix journals used a plain string detail ("awaiting human approval"),
+            // not JSON — treat anything unparseable as a legacy NODE-scope grant rather
+            // than fail closed on old, already-committed runs.
+            return new ApprovalDetail("NODE", null);
+        }
     }
 
     private static NodeExecutionState nodeState(Map<String, NodeExecutionState> nodeStates, AuditEvent event) {
