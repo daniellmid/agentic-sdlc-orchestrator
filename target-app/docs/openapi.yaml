@@ -1,0 +1,140 @@
+openapi: 3.0.3
+info:
+  title: URL Shortener API
+  version: 1.0.0
+  description: REST API for URL shortening service
+
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+
+paths:
+  /api/shorten:
+    post:
+      summary: Shorten a URL
+      operationId: shortenUrl
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ShortenRequest'
+      responses:
+        '201':
+          description: URL successfully shortened
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShortenResponse'
+        '400':
+          description: Invalid URL format
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /{shortCode}:
+    get:
+      summary: Redirect to original URL
+      operationId: redirect
+      parameters:
+        - name: shortCode
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-zA-Z0-9]{7}$'
+      responses:
+        '302':
+          description: Redirect to original URL
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+        '404':
+          description: Short code not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/stats/{shortCode}:
+    get:
+      summary: Get URL statistics
+      operationId: getStats
+      parameters:
+        - name: shortCode
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-zA-Z0-9]{7}$'
+      responses:
+        '200':
+          description: Statistics retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatsResponse'
+        '404':
+          description: Short code not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  schemas:
+    ShortenRequest:
+      type: object
+      required:
+        - url
+      properties:
+        url:
+          type: string
+          format: uri
+          example: https://www.example.com/very/long/url
+
+    ShortenResponse:
+      type: object
+      properties:
+        shortUrl:
+          type: string
+          format: uri
+          example: http://localhost:8080/aBc1234
+        shortCode:
+          type: string
+          example: aBc1234
+
+    StatsResponse:
+      type: object
+      properties:
+        shortCode:
+          type: string
+          example: aBc1234
+        originalUrl:
+          type: string
+          format: uri
+          example: https://www.example.com/very/long/url
+        accessCount:
+          type: integer
+          format: int64
+          example: 42
+        createdAt:
+          type: string
+          format: date-time
+        lastAccessedAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+          example: Short code not found
+        timestamp:
+          type: string
+          format: date-time

@@ -1,0 +1,121 @@
+openapi: 3.0.3
+info:
+  title: URL Shortener API
+  version: 1.0.0
+  description: API specification for URL shortener service (DRAFT - pending requirement clarification)
+
+paths:
+  /api/shorten:
+    post:
+      summary: Shorten a URL
+      description: |
+        Creates a shortened version of the provided URL.
+        
+        AMBIGUITIES:
+        - Short code generation strategy undefined
+        - Duplicate URL handling undefined
+        - URL validation rules undefined
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - url
+              properties:
+                url:
+                  type: string
+                  format: uri
+                  example: "https://example.com/very/long/path"
+                customAlias:
+                  type: string
+                  description: "Optional custom short code (ASSUMPTION: may not be supported)"
+      responses:
+        '200':
+          description: URL successfully shortened
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  shortCode:
+                    type: string
+                    example: "abc123"
+                  shortUrl:
+                    type: string
+                    example: "http://localhost:8080/abc123"
+                  originalUrl:
+                    type: string
+                    example: "https://example.com/very/long/path"
+        '400':
+          description: Invalid URL format
+
+  /{shortCode}:
+    get:
+      summary: Redirect to original URL
+      description: |
+        Redirects to the original URL associated with the short code.
+        
+        AMBIGUITIES:
+        - Redirect type (301 vs 302) undefined
+        - Access tracking requirements undefined
+      parameters:
+        - name: shortCode
+          in: path
+          required: true
+          schema:
+            type: string
+          example: "abc123"
+      responses:
+        '302':
+          description: Temporary redirect to original URL (ASSUMPTION)
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+        '404':
+          description: Short code not found
+
+  /api/stats/{shortCode}:
+    get:
+      summary: Get statistics for a shortened URL
+      description: |
+        Returns usage statistics for the specified short code.
+        
+        AMBIGUITIES:
+        - Which metrics to include undefined
+        - Authorization requirements undefined
+        - Historical data depth undefined
+      parameters:
+        - name: shortCode
+          in: path
+          required: true
+          schema:
+            type: string
+          example: "abc123"
+      responses:
+        '200':
+          description: Statistics retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  shortCode:
+                    type: string
+                  originalUrl:
+                    type: string
+                  accessCount:
+                    type: integer
+                    description: "ASSUMPTION: track redirect count"
+                  createdAt:
+                    type: string
+                    format: date-time
+                  lastAccessedAt:
+                    type: string
+                    format: date-time
+                    nullable: true
+        '404':
+          description: Short code not found
