@@ -28,8 +28,15 @@ import java.util.Map;
  * an agent's output. Rule dispatch is by the YAML {@code type} string, via
  * {@link #EVALUATORS} — adding a rule with an existing {@code type} requires
  * no code change, only a new YAML entry.
+ *
+ * <p>Production loading is classpath-based ({@link #loadFromClasspath}) —
+ * cwd-relative filesystem paths broke as soon as the {@code run} task's
+ * working directory changed. {@link #loadFromYaml(Path)} remains for tests,
+ * which want to point at an arbitrary fixture file on disk.
  */
 public final class PolicyEngine {
+
+    private static final String CLASSPATH_RESOURCE = "/policies.yaml";
 
     private static final Map<String, PolicyRuleEvaluator> EVALUATORS = Map.of(
             "REGEX_DENY", new RegexDenyRule(),
@@ -54,20 +61,37 @@ public final class PolicyEngine {
         }
     }
 
+    /** Production path — loads {@code /policies.yaml} from the classpath. */
+    public static PolicyEngine loadFromClasspath() {
+        try (InputStream in = PolicyEngine.class.getResourceAsStream(CLASSPATH_RESOURCE)) {
+            if (in == null) {
+                throw new OrchestrationException("Policy resource not found on classpath: " + CLASSPATH_RESOURCE);
+            }
+            return parse(in);
+        } catch (IOException e) {
+            throw new OrchestrationException("Failed to load policy rules from classpath " + CLASSPATH_RESOURCE, e);
+        }
+    }
+
+    /** Test seam — loads a policies.yaml file directly from the filesystem. */
     public static PolicyEngine loadFromYaml(Path yamlPath) {
         try (InputStream in = Files.newInputStream(yamlPath)) {
-            Yaml yaml = new Yaml();
-            Map<String, Object> root = yaml.load(in);
-            @SuppressWarnings("unchecked")
-            List<Map<String, Object>> rawRules = (List<Map<String, Object>>) root.get("rules");
-            List<PolicyRule> rules = new ArrayList<>();
-            for (Map<String, Object> raw : rawRules) {
-                rules.add(parseRule(raw));
-            }
-            return new PolicyEngine(rules);
+            return parse(in);
         } catch (IOException e) {
             throw new OrchestrationException("Failed to load policy rules from " + yamlPath, e);
         }
+    }
+
+    private static PolicyEngine parse(InputStream in) {
+        Yaml yaml = new Yaml();
+        Map<String, Object> root = yaml.load(in);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rawRules = (List<Map<String, Object>>) root.get("rules");
+        List<PolicyRule> rules = new ArrayList<>();
+        for (Map<String, Object> raw : rawRules) {
+            rules.add(parseRule(raw));
+        }
+        return new PolicyEngine(rules);
     }
 
     @SuppressWarnings("unchecked")

@@ -68,8 +68,6 @@ public final class Main {
               lineage --run <runId> --decision <id>                 print the derivedFrom chain
             """;
 
-    private static final Path SCENARIOS_DIR = Path.of("src", "main", "resources", "scenarios");
-    private static final Path POLICIES_YAML = Path.of("src", "main", "resources", "policies.yaml");
     private static final Path RUNS_DIR = Path.of("runs");
     private static final Path TARGET_APP_ROOT = Path.of("target-app");
     private static final Path CACHE_DIR = Path.of("cache");
@@ -114,8 +112,7 @@ public final class Main {
     private static int cmdRun(Map<String, String> options, PrintStream out) {
         String scenarioId = require(options, "scenario");
         String runId = UUID.randomUUID().toString();
-        ScenarioLoader.ScenarioDefinition scenario =
-                new ScenarioLoader().load(SCENARIOS_DIR.resolve(scenarioId + ".yaml"));
+        ScenarioLoader.ScenarioDefinition scenario = new ScenarioLoader().loadFromClasspath(scenarioId);
         out.println("Starting run " + runId + " (scenario: " + scenario.scenarioId() + ")");
         return executeRun(runId, scenario, out);
     }
@@ -127,8 +124,7 @@ public final class Main {
         if (folded.scenarioId() == null) {
             throw new OrchestrationException("Cannot resume run " + runId + ": no scenarioId recorded in journal");
         }
-        ScenarioLoader.ScenarioDefinition scenario =
-                new ScenarioLoader().load(SCENARIOS_DIR.resolve(folded.scenarioId() + ".yaml"));
+        ScenarioLoader.ScenarioDefinition scenario = new ScenarioLoader().loadFromClasspath(folded.scenarioId());
         out.println("Resuming run " + runId + " (scenario: " + scenario.scenarioId() + ")");
         return executeRun(runId, scenario, out);
     }
@@ -173,7 +169,7 @@ public final class Main {
                         ApprovalGate.RULE_ID, new ApprovalGate());
                 GateRegistry gateRegistry = new GateRegistry(gates);
 
-                PolicyEngine policyEngine = PolicyEngine.loadFromYaml(POLICIES_YAML);
+                PolicyEngine policyEngine = PolicyEngine.loadFromClasspath();
 
                 Executor executor = new Executor(
                         scenario.dag(), writer, reader, gateRegistry, agents, policyEngine, stopFlagPath);

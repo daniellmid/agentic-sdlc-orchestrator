@@ -13,6 +13,7 @@ application {
 }
 
 run {
-    // allows: ./gradlew :orchestrator:run --args="run --scenario greenfield"
     standardInput = System.in
+    workingDir = rootProject.projectDir
+    environment 'ANTHROPIC_API_KEY', System.getenv('ANTHROPIC_API_KEY') ?: ''
 }
