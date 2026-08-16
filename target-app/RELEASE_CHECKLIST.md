@@ -1,71 +1,118 @@
 # Release Checklist
 
-## Pre-Deployment Configuration
-- [ ] Set `app.shortener.baseUrl` to production domain in `application.properties`
-- [ ] Configure H2 file path for persistent storage (default: `./data/urlshortener`)
-- [ ] Review thread pool sizing for `clickTrackingExecutor` (default: 2 core, 5 max threads)
-- [ ] Set Spring profile to `prod` if environment-specific config exists
-- [ ] Verify database file directory has write permissions
+## Pre-Deployment Verification
 
-## Infrastructure Validation
-- [ ] Confirm reverse proxy (nginx/ALB) forwards `X-Forwarded-For` header
-- [ ] Verify proxy timeout ≥30s for slow upstream resolution
-- [ ] Ensure redirect endpoint path `/{code}` routes to application (not static assets)
-- [ ] Test 302 redirect behavior preserves query parameters
-- [ ] Validate HTTPS termination at proxy layer (app serves HTTP internally)
+### Code Quality
+- [ ] All unit tests passing (`./gradlew test`)
+- [ ] Integration tests executed successfully
+- [ ] Code coverage meets threshold (verify with Jacoco report)
+- [ ] No critical SonarQube/linting violations
+- [ ] Dependencies scanned for known vulnerabilities (OWASP Dependency-Check)
 
-## Database Readiness
-- [ ] Create database file directory with sufficient disk space (estimate: 1KB/URL + 200B/click)
-- [ ] Test H2 file lock behavior on restart (exclusive lock required)
-- [ ] Verify indexes exist: `ShortenedUrl.shortCode` unique, `ClickEvent(shortCode, clickedAt)` composite
-- [ ] Confirm transaction isolation level supports concurrent writes
+### Configuration Review
+- [ ] H2 database path configured correctly (`./data/urlshortener.mv.db`)
+- [ ] H2 AUTO_SERVER mode enabled for concurrent access
+- [ ] Application properties reviewed for production settings
+- [ ] Logging levels appropriate (INFO/WARN for production)
+- [ ] CORS configuration reviewed if API accessed from browser
 
-## Functional Testing
-- [ ] Shorten URL and verify response format matches `${baseUrl}/{code}`
-- [ ] Access shortened URL, confirm 302 redirect to original destination
-- [ ] Submit identical long URL twice, verify deduplication returns same code
-- [ ] Trigger code collision (mock scenario), confirm retry succeeds within 3 attempts
-- [ ] Request stats for valid code, verify count matches actual clicks
-- [ ] Request stats for nonexistent code, confirm 4xx error response
+### Data Validation
+- [ ] URL validation regex tested with edge cases
+- [ ] 2048-character URL length limit verified
+- [ ] Protocol enforcement (http/https) tested
+- [ ] Short code uniqueness constraint verified in schema
 
-## Performance & Load Testing
-- [ ] Measure P95 latency for `/api/shorten` under 100 req/sec load
-- [ ] Confirm redirect endpoint latency <50ms (excluding upstream DNS)
-- [ ] Verify async click recording doesn't delay redirect response
-- [ ] Test behavior when click event table exceeds 1M rows
-- [ ] Monitor thread pool saturation under burst traffic (500+ simultaneous clicks)
+### API Contract
+- [ ] All endpoints return correct HTTP status codes:
+  - [ ] POST `/api/shorten` returns 201
+  - [ ] GET `/{shortCode}` returns 302
+  - [ ] GET `/api/stats/{shortCode}` returns 200
+  - [ ] Invalid requests return 400
+  - [ ] Not found cases return 404
+- [ ] JSON response schemas validated
+- [ ] Error response format consistent
 
-## Monitoring & Observability
-- [ ] Configure logging level (INFO for production, DEBUG for initial rollout)
-- [ ] Verify exception stack traces logged for `ApplicationException` (code collisions, missing URLs)
-- [ ] Set up alerts for:
-  - Code collision retry exhaustion (3 consecutive failures)
-  - Database file lock contention
-  - Async executor queue overflow
-  - Disk space <10% for H2 data directory
-- [ ] Expose metrics endpoint (`/actuator/metrics`) if Spring Boot Actuator enabled
+### Functional Testing
+- [ ] Short code generation produces 6-character alphanumeric codes
+- [ ] Collision detection and retry logic validated
+- [ ] Redirect captures User-Agent and Referer headers
+- [ ] Statistics accurately reflect redirect events
+- [ ] Timestamp fields populated correctly (createdAt, lastAccessedAt)
 
-## Security Review
-- [ ] Validate input sanitization prevents SQL injection (Spring Data JPA parameterization)
-- [ ] Confirm no open redirect vulnerability (redirect target from database only)
-- [ ] Test extremely long URLs (>2048 chars) for storage/query limits
-- [ ] Review User-Agent string length limits to prevent DoS via oversized headers
-- [ ] Verify IP address logging complies with data privacy requirements (GDPR/CCPA)
+### Performance & Scale
+- [ ] Short code generation tested under concurrent load
+- [ ] Database connection pooling configured
+- [ ] Query performance acceptable (index on shortCode verified)
+- [ ] Memory usage profiled under load
+- [ ] No resource leaks detected
+
+### Security
+- [ ] URL validation prevents injection attacks
+- [ ] No sensitive data logged
+- [ ] H2 console disabled in production profile
+- [ ] Exception messages don't expose internal details
+- [ ] HTTPS enforced for production deployment (infrastructure)
+
+## Deployment
+
+### Build Artifact
+- [ ] JAR built with production profile: `./gradlew bootJar`
+- [ ] Artifact size reasonable (~50MB for Spring Boot app)
+- [ ] JAR manifest contains correct version information
+
+### Environment Setup
+- [ ] Java 17 runtime available on target environment
+- [ ] File system permissions allow database file creation
+- [ ] Port 8080 available (or configured alternative)
+- [ ] Adequate disk space for database growth
+
+### Deployment Execution
+- [ ] Backup existing database file (if applicable)
+- [ ] Deploy JAR to target environment
+- [ ] Start application: `java -jar urlshortener.jar`
+- [ ] Verify application startup in logs
+- [ ] Health check endpoint responding (if implemented)
+
+### Post-Deployment Validation
+- [ ] Smoke test: Create short URL via POST `/api/shorten`
+- [ ] Smoke test: Redirect via GET `/{shortCode}` works
+- [ ] Smoke test: Retrieve statistics via GET `/api/stats/{shortCode}`
+- [ ] Database file created/updated in expected location
+- [ ] No errors in application logs
+- [ ] Response times acceptable (<200ms for redirect)
+
+## Post-Release Monitoring
+
+### Immediate (First 24 Hours)
+- [ ] Monitor error rates in logs
+- [ ] Verify database file size growth is reasonable
+- [ ] Check for any 500 errors or exceptions
+- [ ] Confirm redirect latency meets expectations
+- [ ] Validate short code uniqueness maintained
+
+### Ongoing
+- [ ] Establish baseline metrics (requests/sec, latency percentiles)
+- [ ] Monitor database disk usage
+- [ ] Review logs for validation failures (potential attack patterns)
+- [ ] Track short code generation collision rate
+- [ ] Plan for database migration if H2 limitations encountered
 
 ## Rollback Plan
-- [ ] Document H2 file backup procedure (copy `urlshortener.mv.db` while app stopped)
-- [ ] Test restoration from backup file
-- [ ] Identify `baseUrl` config rollback steps if domain change needed
-- [ ] Prepare previous JAR version for rapid redeployment
 
-## Post-Deployment Verification
-- [ ] Smoke test: create short URL, access it, verify redirect
-- [ ] Check logs for startup errors or warnings
-- [ ] Confirm click events appearing in database within 5 seconds of redirect
-- [ ] Validate stats API returns expected counts for test URLs
-- [ ] Monitor first 100 production requests for error rate <1%
+- [ ] Previous JAR version retained
+- [ ] Database backup available
+- [ ] Rollback procedure documented:
+  1. Stop current application
+  2. Restore previous JAR
+  3. Restore database backup (if schema changed)
+  4. Restart application
+  5. Verify rollback successful
 
-## Documentation Updates
-- [ ] Update runbook with production `baseUrl` and H2 file path
-- [ ] Record expected request volumes and scaling constraints in ops docs
-- [ ] Document known limitation: horizontal scaling requires database migration
+## Known Limitations (Document in Release Notes)
+
+- H2 database not recommended for high-concurrency production use
+- No short code expiration/TTL mechanism
+- No rate limiting implemented
+- No authentication/authorization
+- No URL blacklist/malware checking
+- Redirect tracking stores unbounded events (no retention policy)

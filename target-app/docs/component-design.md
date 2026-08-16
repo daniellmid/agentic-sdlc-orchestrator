@@ -1,62 +1,86 @@
-# Component Design: URL Shortener
+# Component Design
 
-## Architecture Overview
-Layered architecture with clear separation of concerns:
-- **REST Controllers** (presentation layer)
-- **Service Layer** (business logic)
-- **Repository Layer** (data access)
-- **Entity Models** (domain)
+## System Architecture
+
+### Layer Structure
+```
+Presentation Layer (REST Controllers)
+    |
+Service Layer (Business Logic)
+    |
+Persistence Layer (JPA Repositories)
+    |
+Data Layer (H2 Database)
+```
 
 ## Core Components
 
 ### 1. UrlShortenerController
-- `POST /api/shorten` - Creates shortened URL
-- `GET /{code}` - Redirects to original URL
-- `GET /api/stats/{code}` - Returns click statistics
+- **Responsibility**: REST API endpoints
+- **Endpoints**:
+  - POST /api/shorten - Create short URL
+  - GET /{shortCode} - Redirect to original URL
+  - GET /api/stats/{shortCode} - Retrieve statistics
+- **Dependencies**: UrlService, StatsService
 
-### 2. UrlShortenerService
-- `shortenUrl(String longUrl)` - Generates short code, handles collisions
-- `resolveCode(String code)` - Retrieves original URL
-- `recordClick(String code, ClickMetadata)` - Stores click event
-- `getStats(String code)` - Aggregates click statistics
+### 2. UrlService
+- **Responsibility**: URL shortening business logic
+- **Operations**:
+  - shortenUrl(String longUrl): ShortUrlResponse
+  - getOriginalUrl(String shortCode): String
+  - generateShortCode(): String (6-char alphanumeric)
+  - validateUrl(String url): boolean
+- **Dependencies**: UrlRepository, ShortCodeGenerator
 
-### 3. CodeGeneratorService
-- `generate()` - Produces random 6-char base62 codes
-- `validateCode(String)` - Ensures code format compliance
+### 3. StatsService
+- **Responsibility**: Analytics tracking and retrieval
+- **Operations**:
+  - recordRedirect(String shortCode, RedirectEvent event): void
+  - getStats(String shortCode): UrlStats
+- **Dependencies**: RedirectEventRepository, UrlRepository
 
-### 4. Repositories
-- `ShortenedUrlRepository extends JpaRepository<ShortenedUrl, Long>`
-- `ClickEventRepository extends JpaRepository<ClickEvent, Long>`
+### 4. ShortCodeGenerator
+- **Responsibility**: Generate unique short codes
+- **Algorithm**: SecureRandom alphanumeric [a-zA-Z0-9], 6 chars
+- **Collision**: Retry up to 5 times, exponential backoff
 
-### 5. Entities
-- **ShortenedUrl**: id, shortCode (unique index), longUrl, createdAt
-- **ClickEvent**: id, shortCode, clickedAt, ipAddress, userAgent
+### 5. UrlRepository (JPA)
+- **Entity**: ShortenedUrl
+- **Fields**: id, shortCode (indexed, unique), originalUrl, createdAt
+- **Operations**: findByShortCode, save, existsByShortCode
 
-## Data Flow
+### 6. RedirectEventRepository (JPA)
+- **Entity**: RedirectEvent
+- **Fields**: id, shortCode, accessedAt, userAgent, referer
+- **Operations**: save, countByShortCode, findByShortCode
 
-### Shorten Flow
-1. Controller validates input URL
-2. Service checks if URL already exists (optional deduplication)
-3. Generate code, retry on collision (max 3 attempts)
-4. Persist ShortenedUrl entity
-5. Return short URL: `{baseUrl}/{code}`
+## Data Model
 
-### Redirect Flow
-1. Controller extracts code from path
-2. Service queries ShortenedUrl by code
-3. If found, record ClickEvent asynchronously
-4. Return 302 redirect to longUrl
-5. If not found, return 404
+### ShortenedUrl Table
+- id: BIGINT (PK, auto-increment)
+- short_code: VARCHAR(10) (UNIQUE, indexed)
+- original_url: VARCHAR(2048)
+- created_at: TIMESTAMP
 
-### Stats Flow
-1. Controller receives code
-2. Service queries ClickEvent records by code
-3. Aggregate count, first/last click timestamps
-4. Return statistics DTO
+### RedirectEvent Table
+- id: BIGINT (PK, auto-increment)
+- short_code: VARCHAR(10) (FK to shortened_url, indexed)
+- accessed_at: TIMESTAMP
+- user_agent: VARCHAR(512)
+- referer: VARCHAR(2048)
 
-## Key Design Decisions
-- **No authentication**: Public API for MVP
-- **No expiration**: Links permanent unless manually deleted
-- **Async click tracking**: Non-blocking redirect response
-- **Single-node deployment**: H2 file-based sufficient for prototype
-- **No custom codes**: Auto-generation only for simplicity
+## Cross-Cutting Concerns
+
+### Error Handling
+- GlobalExceptionHandler with @ControllerAdvice
+- Custom exceptions: UrlNotFoundException, InvalidUrlException
+- Standard JSON error responses
+
+### Validation
+- URL format: Must start with http:// or https://
+- Max URL length: 2048 characters
+- Short code: 6 alphanumeric characters
+
+### Configuration
+- application.yml: H2 file-based config, JPA settings
+- @ConfigurationProperties for customizable values (code length, retry attempts)

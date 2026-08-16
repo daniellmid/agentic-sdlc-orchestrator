@@ -26,34 +26,47 @@ import java.util.Map;
 /**
  * Loads {@code policies.yaml} as data and evaluates applicable rules against
  * an agent's output. Rule dispatch is by the YAML {@code type} string, via
- * {@link #EVALUATORS} — adding a rule with an existing {@code type} requires
+ * {@code evaluators} — adding a rule with an existing {@code type} requires
  * no code change, only a new YAML entry.
  *
  * <p>Production loading is classpath-based ({@link #loadFromClasspath}) —
  * cwd-relative filesystem paths broke as soon as the {@code run} task's
  * working directory changed. {@link #loadFromYaml(Path)} remains for tests,
  * which want to point at an arbitrary fixture file on disk.
+ *
+ * <p>Content rules (REGEX_DENY/REGEX_REQUIRE/REGEX_REQUIRE_ALL) read each
+ * in-scope artifact's file off disk rather than scanning {@code rawOutput}
+ * — the raw JSON envelope has newlines JSON-escaped as literal {@code \n},
+ * which a multiline {@code (?m)^}-anchored regex can never match. That
+ * means those evaluators need to know where {@code target-app/} actually
+ * is, so {@code evaluators} is built per instance from {@code targetAppRoot}
+ * rather than being a fixed static map.
  */
 public final class PolicyEngine {
 
     private static final String CLASSPATH_RESOURCE = "/policies.yaml";
+    private static final Path DEFAULT_TARGET_APP_ROOT = Path.of("target-app");
 
-    private static final Map<String, PolicyRuleEvaluator> EVALUATORS = Map.of(
-            "REGEX_DENY", new RegexDenyRule(),
-            "REGEX_REQUIRE", new RegexRequireRule(),
-            "REGEX_REQUIRE_ALL", new RegexRequireAllRule(),
-            "PATH_TOUCHED", new PathTouchedRule(),
-            "PATH_DENY", new PathDenyRule(),
-            "DELETION_DETECTED", new DeletionDetectedRule(),
-            "COVERAGE_MIN", new CoverageMinRule()
-    );
-
+    private final Map<String, PolicyRuleEvaluator> evaluators;
     private final List<PolicyRule> rules;
 
     public PolicyEngine(List<PolicyRule> rules) {
+        this(rules, DEFAULT_TARGET_APP_ROOT);
+    }
+
+    public PolicyEngine(List<PolicyRule> rules, Path targetAppRoot) {
         this.rules = List.copyOf(rules);
+        this.evaluators = Map.of(
+                "REGEX_DENY", new RegexDenyRule(targetAppRoot),
+                "REGEX_REQUIRE", new RegexRequireRule(targetAppRoot),
+                "REGEX_REQUIRE_ALL", new RegexRequireAllRule(targetAppRoot),
+                "PATH_TOUCHED", new PathTouchedRule(),
+                "PATH_DENY", new PathDenyRule(),
+                "DELETION_DETECTED", new DeletionDetectedRule(),
+                "COVERAGE_MIN", new CoverageMinRule()
+        );
         for (PolicyRule rule : this.rules) {
-            if (!EVALUATORS.containsKey(rule.type())) {
+            if (!evaluators.containsKey(rule.type())) {
                 throw new OrchestrationException(
                         "Unknown policy rule type '" + rule.type() + "' for rule " + rule.id()
                                 + " — config must fail loudly at load, not silently skip the rule.");
@@ -62,27 +75,35 @@ public final class PolicyEngine {
     }
 
     /** Production path — loads {@code /policies.yaml} from the classpath. */
-    public static PolicyEngine loadFromClasspath() {
+    public static PolicyEngine loadFromClasspath(Path targetAppRoot) {
         try (InputStream in = PolicyEngine.class.getResourceAsStream(CLASSPATH_RESOURCE)) {
             if (in == null) {
                 throw new OrchestrationException("Policy resource not found on classpath: " + CLASSPATH_RESOURCE);
             }
-            return parse(in);
+            return parse(in, targetAppRoot);
         } catch (IOException e) {
             throw new OrchestrationException("Failed to load policy rules from classpath " + CLASSPATH_RESOURCE, e);
         }
     }
 
+    public static PolicyEngine loadFromClasspath() {
+        return loadFromClasspath(DEFAULT_TARGET_APP_ROOT);
+    }
+
     /** Test seam — loads a policies.yaml file directly from the filesystem. */
-    public static PolicyEngine loadFromYaml(Path yamlPath) {
+    public static PolicyEngine loadFromYaml(Path yamlPath, Path targetAppRoot) {
         try (InputStream in = Files.newInputStream(yamlPath)) {
-            return parse(in);
+            return parse(in, targetAppRoot);
         } catch (IOException e) {
             throw new OrchestrationException("Failed to load policy rules from " + yamlPath, e);
         }
     }
 
-    private static PolicyEngine parse(InputStream in) {
+    public static PolicyEngine loadFromYaml(Path yamlPath) {
+        return loadFromYaml(yamlPath, DEFAULT_TARGET_APP_ROOT);
+    }
+
+    private static PolicyEngine parse(InputStream in, Path targetAppRoot) {
         Yaml yaml = new Yaml();
         Map<String, Object> root = yaml.load(in);
         @SuppressWarnings("unchecked")
@@ -91,7 +112,7 @@ public final class PolicyEngine {
         for (Map<String, Object> raw : rawRules) {
             rules.add(parseRule(raw));
         }
-        return new PolicyEngine(rules);
+        return new PolicyEngine(rules, targetAppRoot);
     }
 
     @SuppressWarnings("unchecked")
@@ -129,7 +150,7 @@ public final class PolicyEngine {
             if (!rule.appliesTo().contains(node.type())) {
                 continue;
             }
-            violations.addAll(EVALUATORS.get(rule.type()).evaluate(rule, node, priorContext, result));
+            violations.addAll(evaluators.get(rule.type()).evaluate(rule, node, priorContext, result));
         }
         return violations;
     }

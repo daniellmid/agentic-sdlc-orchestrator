@@ -2,12 +2,12 @@ openapi: 3.0.3
 info:
   title: URL Shortener API
   version: 1.0.0
-  description: Simple URL shortening service with click tracking
+  description: Simple URL shortening service
 
 paths:
   /api/shorten:
     post:
-      summary: Create shortened URL
+      summary: Shorten a long URL
       operationId: shortenUrl
       requestBody:
         required: true
@@ -15,40 +15,40 @@ paths:
           application/json:
             schema:
               type: object
-              required: [longUrl]
+              required:
+                - url
               properties:
-                longUrl:
+                url:
                   type: string
                   format: uri
                   maxLength: 2048
-                  example: https://example.com/very/long/path
+                  example: "https://www.example.com/very/long/path"
       responses:
-        '201':
-          description: URL shortened successfully
+        '200':
+          description: URL successfully shortened
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ShortenResponse'
         '400':
-          description: Invalid URL format
+          description: Invalid URL
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '500':
-          description: Failed to generate unique code
+                $ref: '#/components/schemas/Error'
 
-  /{code}:
+  /{shortCode}:
     get:
       summary: Redirect to original URL
       operationId: redirect
       parameters:
-        - name: code
+        - name: shortCode
           in: path
           required: true
           schema:
             type: string
             pattern: '^[a-zA-Z0-9]{6}$'
+            example: "aBc123"
       responses:
         '302':
           description: Temporary redirect to original URL
@@ -59,70 +59,98 @@ paths:
                 format: uri
         '404':
           description: Short code not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
-  /api/stats/{code}:
+  /api/stats/{shortCode}:
     get:
-      summary: Get click statistics
+      summary: Get statistics for a short URL
       operationId: getStats
       parameters:
-        - name: code
+        - name: shortCode
           in: path
           required: true
           schema:
             type: string
             pattern: '^[a-zA-Z0-9]{6}$'
+            example: "aBc123"
       responses:
         '200':
-          description: Statistics retrieved
+          description: Statistics retrieved successfully
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/StatsResponse'
+                $ref: '#/components/schemas/UrlStats'
         '404':
           description: Short code not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
 components:
   schemas:
     ShortenResponse:
       type: object
+      required:
+        - shortCode
+        - shortUrl
+        - originalUrl
       properties:
+        shortCode:
+          type: string
+          example: "aBc123"
         shortUrl:
           type: string
           format: uri
-          example: http://localhost:8080/a1B2c3
-        shortCode:
-          type: string
-          example: a1B2c3
-        longUrl:
+          example: "http://localhost:8080/aBc123"
+        originalUrl:
           type: string
           format: uri
+          example: "https://www.example.com/very/long/path"
         createdAt:
           type: string
           format: date-time
 
-    StatsResponse:
+    UrlStats:
       type: object
+      required:
+        - shortCode
+        - originalUrl
+        - clickCount
+        - createdAt
       properties:
         shortCode:
           type: string
-        longUrl:
+          example: "aBc123"
+        originalUrl:
           type: string
-        totalClicks:
+          format: uri
+        clickCount:
           type: integer
           format: int64
-        firstClickAt:
+          example: 42
+        createdAt:
           type: string
           format: date-time
-          nullable: true
-        lastClickAt:
+        lastAccessedAt:
           type: string
           format: date-time
-          nullable: true
 
-    ErrorResponse:
+    Error:
       type: object
+      required:
+        - error
+        - message
       properties:
         error:
           type: string
+          example: "Invalid URL"
         message:
           type: string
+          example: "The provided URL must start with http:// or https://"
+        timestamp:
+          type: string
+          format: date-time

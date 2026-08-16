@@ -7,19 +7,26 @@ import com.assessment.orchestrator.policy.PolicyViolation;
 import com.assessment.orchestrator.state.Artifact;
 import com.assessment.orchestrator.state.RunContext;
 
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * REGEX_REQUIRE_ALL: every scoped artifact must contain a match of
- * {@code pattern}. {@link AgentResult} carries one {@code rawOutput} blob
- * per agent invocation rather than per-file content, so per-file matching
- * isn't directly representable; this is approximated by requiring at least
- * as many pattern matches in {@code rawOutput} as there are scoped
- * artifacts.
+ * REGEX_REQUIRE_ALL: every in-scope file must contain a match of
+ * {@code pattern}, checked individually against its own content on disk —
+ * see {@link ArtifactContent}. Each non-compliant file gets its own
+ * violation naming it, rather than one aggregate message; a file that
+ * hasn't been written yet counts as non-compliant, same as one whose
+ * content lacks the pattern.
  */
 public final class RegexRequireAllRule implements PolicyRuleEvaluator {
+
+    private final Path targetAppRoot;
+
+    public RegexRequireAllRule(Path targetAppRoot) {
+        this.targetAppRoot = targetAppRoot;
+    }
 
     @Override
     public List<PolicyViolation> evaluate(PolicyRule rule, Node node, RunContext priorContext, AgentResult result) {
@@ -27,17 +34,16 @@ public final class RegexRequireAllRule implements PolicyRuleEvaluator {
         if (scoped.isEmpty()) {
             return List.of();
         }
-        String content = result.rawOutput() == null ? "" : result.rawOutput();
-        Matcher matcher = Pattern.compile(rule.pattern()).matcher(content);
-        int matches = 0;
-        while (matcher.find()) {
-            matches++;
+        Pattern pattern = Pattern.compile(rule.pattern());
+        List<PolicyViolation> violations = new ArrayList<>();
+        for (Artifact artifact : scoped) {
+            String content = ArtifactContent.read(targetAppRoot, artifact);
+            boolean matches = content != null && pattern.matcher(content).find();
+            if (!matches) {
+                violations.add(new PolicyViolation(rule.id(), rule.severity(),
+                        rule.description() + " (no match in " + artifact.path() + ")", artifact.path()));
+            }
         }
-        if (matches < scoped.size()) {
-            return List.of(new PolicyViolation(rule.id(), rule.severity(),
-                    rule.description() + " (only " + matches + " of " + scoped.size() + " expected matches found)",
-                    scoped.get(0).path()));
-        }
-        return List.of();
+        return violations;
     }
 }

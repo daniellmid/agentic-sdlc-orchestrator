@@ -1,53 +1,75 @@
-# Domain Model
+# URL Shortener Domain Model
 
-## Entities
+## Core Entities
 
-### UrlMapping
-- `id`: Long (primary key)
-- `shortCode`: String (unique, indexed)
-- `longUrl`: String (original URL)
-- `createdAt`: Timestamp
-- `expiresAt`: Timestamp (nullable - assumes optional expiration)
-- `active`: Boolean (soft delete capability)
+### ShortenedUrl
+**Purpose**: Represents a mapping between a long URL and its short code
 
-### ClickEvent
-- `id`: Long (primary key)
-- `shortCode`: String (foreign key to UrlMapping)
-- `clickedAt`: Timestamp
-- `ipAddress`: String (nullable - privacy consideration)
-- `userAgent`: String (nullable)
-- `referer`: String (nullable)
+**Attributes**:
+- `id`: Long - Primary key (auto-generated)
+- `shortCode`: String - Unique identifier for the shortened URL
+- `longUrl`: String - Original URL to redirect to
+- `createdAt`: Timestamp - When the mapping was created
+- `expiresAt`: Timestamp (nullable) - Optional expiration time
+- `createdBy`: String (nullable) - Optional user/client identifier
 
-## API Endpoints (Proposed)
+**Constraints**:
+- `shortCode` must be unique
+- `longUrl` length TBD (assumption: max 2048 chars)
+- `shortCode` length TBD (assumption: 6-8 chars)
 
-### POST /api/shorten
-**Request:**
-```json
-{"url": "https://example.com/very/long/path"}
-```
-**Response:**
-```json
-{"shortCode": "abc123", "shortUrl": "http://localhost:8080/abc123"}
-```
+**Assumptions**:
+- Short codes are immutable once created
+- Long URLs can be duplicated (no deduplication by default)
 
-### GET /{shortCode}
-**Response:** HTTP 302 redirect to long URL
+### RedirectEvent
+**Purpose**: Tracks each redirect for statistics
 
-### GET /api/stats/{shortCode}
-**Response:**
-```json
-{
-  "shortCode": "abc123",
-  "longUrl": "https://example.com/very/long/path",
-  "totalClicks": 42,
-  "createdAt": "2024-01-15T10:30:00Z"
-}
-```
+**Attributes**:
+- `id`: Long - Primary key (auto-generated)
+- `shortCode`: String - Foreign key reference to ShortenedUrl
+- `redirectedAt`: Timestamp - When the redirect occurred
+- `userAgent`: String (nullable) - Client user agent
+- `referer`: String (nullable) - HTTP referer header
+- `ipAddress`: String (nullable) - Client IP (PII consideration)
 
-## Assumptions Made (require validation)
-- Short codes are 6-character alphanumeric (base62)
-- No authentication for basic operations
-- H2 in file-based mode for persistence across restarts
-- Stats show aggregate click count only
-- 302 temporary redirect chosen over 301
-- Collision handling via retry with new code generation
+**Constraints**:
+- `shortCode` must reference an existing ShortenedUrl
+
+**Assumptions**:
+- Events are immutable (append-only)
+- Event retention period not specified
+
+## Aggregates
+
+### UrlStatistics (Computed)
+**Purpose**: Aggregated view of redirect events
+
+**Attributes**:
+- `shortCode`: String
+- `totalClicks`: Integer - Count of redirect events
+- `firstAccessedAt`: Timestamp (nullable)
+- `lastAccessedAt`: Timestamp (nullable)
+- `uniqueUserAgents`: Integer (optional) - Distinct user agents
+
+**Derivation**: Computed from RedirectEvent table via queries
+
+## Key Relationships
+- ShortenedUrl (1) <-> (0..*) RedirectEvent
+- One short code maps to zero or many redirect events
+
+## Bounded Contexts
+1. **URL Management**: Creating and storing shortened URLs
+2. **Redirection**: Resolving short codes to long URLs
+3. **Analytics**: Tracking and reporting statistics
+
+## Invariants
+- A short code can only map to one long URL at any point in time
+- Redirect events can only be created for existing short codes
+- Short codes cannot be reused after deletion (assumption)
+
+## Ambiguities in Model
+- Should soft-delete be supported or hard-delete?
+- Should version history be maintained for URL updates?
+- Should there be a URL validation entity/value object?
+- Should statistics be pre-aggregated or computed on-demand?

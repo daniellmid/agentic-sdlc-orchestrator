@@ -174,7 +174,7 @@ public final class Main {
                         ApprovalGate.RULE_ID, new ApprovalGate());
                 GateRegistry gateRegistry = new GateRegistry(gates);
 
-                PolicyEngine policyEngine = PolicyEngine.loadFromClasspath();
+                PolicyEngine policyEngine = PolicyEngine.loadFromClasspath(TARGET_APP_ROOT);
 
                 Executor executor = new Executor(
                         scenario.dag(), writer, reader, gateRegistry, agents, policyEngine, stopFlagPath);

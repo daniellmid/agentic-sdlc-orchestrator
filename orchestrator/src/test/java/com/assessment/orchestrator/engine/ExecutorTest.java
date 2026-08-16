@@ -368,14 +368,18 @@ class ExecutorTest {
 
     @Test
     void run_whenAgentOutputContainsHardcodedCredential_failsNodeViaPolicyBlock() throws IOException {
+        Path targetAppRoot = tempDir.resolve("target-app");
+        Path artifactFile = targetAppRoot.resolve("src/main/java/Foo.java");
+        Files.createDirectories(artifactFile.getParent());
+        Files.writeString(artifactFile, "String password = \"hunter2\";\n");
         PolicyEngine policyEngine = PolicyEngine.loadFromYaml(
-                Path.of("src", "main", "resources", "policies.yaml"));
+                Path.of("src", "main", "resources", "policies.yaml"), targetAppRoot);
         AtomicInteger calls = new AtomicInteger();
         Agent agent = agent((node, ctx) -> {
             calls.incrementAndGet();
             return new AgentResult(true,
                     List.of(new Artifact("a", "code", "target-app/src/main/java/Foo.java", "hash")),
-                    List.of(), List.of(), "String password = \"hunter2\";");
+                    List.of(), List.of(), "rawOutput is irrelevant now");
         });
         Dag dag = new Dag("s", Map.of("a", node("a", Set.of(), List.of(), List.of(), 1)));
 

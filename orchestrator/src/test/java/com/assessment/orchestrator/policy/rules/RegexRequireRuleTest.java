@@ -11,7 +11,11 @@ import com.assessment.orchestrator.policy.Severity;
 import com.assessment.orchestrator.state.Artifact;
 import com.assessment.orchestrator.state.RunContext;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -20,6 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RegexRequireRuleTest {
+
+    @TempDir
+    Path targetAppRoot;
 
     private static Node node(String id) {
         return new Node(id, AgentType.IMPLEMENTATION, Set.of(), List.of(), List.of(),
@@ -31,14 +38,21 @@ class RegexRequireRuleTest {
                 scope, "REGEX_REQUIRE", "@Pattern", null, null, null, null, Severity.BLOCK, "add @Pattern");
     }
 
+    private void writeFile(String relativePath, String content) throws IOException {
+        Path resolved = targetAppRoot.resolve(relativePath);
+        Files.createDirectories(resolved.getParent());
+        Files.writeString(resolved, content);
+    }
+
     @Test
-    void evaluate_whenRequiredPatternIsAbsent_returnsViolation() {
+    void evaluate_whenRequiredPatternIsAbsent_returnsViolation() throws IOException {
+        writeFile("model/UrlRequest.java", "public class UrlRequest { String url; }\n");
         PolicyRule rule = requireRule("**/model/**");
         AgentResult result = new AgentResult(true,
                 List.of(new Artifact("impl", "code", "target-app/model/UrlRequest.java", "hash")),
-                List.of(), List.of(), "public class UrlRequest { String url; }");
+                List.of(), List.of(), "rawOutput is irrelevant now");
 
-        List<PolicyViolation> violations = new RegexRequireRule()
+        List<PolicyViolation> violations = new RegexRequireRule(targetAppRoot)
                 .evaluate(rule, node("impl"), new RunContext(Map.of(), List.of()), result);
 
         assertEquals(1, violations.size());
@@ -46,13 +60,14 @@ class RegexRequireRuleTest {
     }
 
     @Test
-    void evaluate_whenRequiredPatternIsPresent_returnsNoViolation() {
+    void evaluate_whenRequiredPatternIsPresent_returnsNoViolation() throws IOException {
+        writeFile("model/UrlRequest.java", "@Pattern(regexp = \"^https?://\") String url;\n");
         PolicyRule rule = requireRule("**/model/**");
         AgentResult result = new AgentResult(true,
                 List.of(new Artifact("impl", "code", "target-app/model/UrlRequest.java", "hash")),
-                List.of(), List.of(), "@Pattern(regexp = \"^https?://\") String url;");
+                List.of(), List.of(), "rawOutput is irrelevant now");
 
-        List<PolicyViolation> violations = new RegexRequireRule()
+        List<PolicyViolation> violations = new RegexRequireRule(targetAppRoot)
                 .evaluate(rule, node("impl"), new RunContext(Map.of(), List.of()), result);
 
         assertTrue(violations.isEmpty());

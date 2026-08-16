@@ -1,47 +1,62 @@
-# URL Shortener Requirements
+# URL Shortener Requirements Specification
 
 ## Functional Requirements
 
 ### FR1: Shorten Endpoint
-- Accept a long URL and return a shortened URL
-- Generate unique short codes for each URL
-- Store mapping between short code and original URL
+- **Description**: Accept a long URL and return a shortened identifier
+- **Input**: Long URL (format unspecified)
+- **Output**: Short code or full short URL (format unspecified)
+- **Ambiguities**:
+  - URL validation rules not specified (protocols, domains, length limits)
+  - Short code generation algorithm not specified (random, sequential, hash-based)
+  - Short code length and character set not specified
+  - Collision handling strategy not specified
+  - Custom short codes support not specified
+  - Expiration policy not specified
+  - Rate limiting not specified
 
 ### FR2: Redirect Endpoint
-- Accept a short code
-- Redirect user to the original long URL
-- Return 404 if short code does not exist
+- **Description**: Accept a short code and redirect to the original URL
+- **Input**: Short code (delivery mechanism unspecified - path param, query param)
+- **Output**: HTTP redirect (status code unspecified - 301, 302, 307, 308)
+- **Ambiguities**:
+  - Behavior for non-existent short codes not specified
+  - Behavior for expired URLs not specified
+  - Whether to track the redirect event for stats
 
 ### FR3: Stats Endpoint
-- Provide statistics for shortened URLs
-- Return data associated with a short code
+- **Description**: Provide statistics (metrics unspecified)
+- **Ambiguities**:
+  - Which statistics to track: click count, unique visitors, timestamps, referrers, geographic data, user agents?
+  - Stats scope: per short URL, aggregate, time-windowed?
+  - Authentication/authorization for viewing stats not specified
+  - Real-time vs eventual consistency not specified
 
 ## Non-Functional Requirements
 
 ### NFR1: Technology Stack
 - Java 17
 - Spring Boot 3.x
-- Gradle build system
-- H2 in-memory database
+- Gradle build tool
+- H2 database (in-memory vs file-based not specified)
 
-### NFR2: API Design
-- RESTful HTTP endpoints
-- JSON request/response format
+### NFR2: Unspecified Non-Functionals
+- Performance targets (requests/sec, latency) not specified
+- Scalability requirements not specified
+- Data persistence requirements (ephemeral vs durable) not specified
+- Security requirements (input sanitization, SQL injection prevention, XSS) not specified
+- Monitoring and logging requirements not specified
+- API documentation requirements not specified
+- Error handling and response format standards not specified
 
 ## Open Questions
-
-1. Should the shorten endpoint be idempotent (same URL returns same short code)?
-2. What statistics should the stats endpoint return (click count, creation date, last accessed)?
-3. Should there be authentication/authorization for creating or viewing stats?
-4. What is the length and character set for generated short codes?
-5. Should short codes expire after a certain time period?
-6. Should there be rate limiting on any endpoints?
-7. Should the system validate URLs before shortening (check format, reachability)?
-8. What HTTP status codes should be returned for various scenarios?
-9. Should redirect tracking be anonymous or capture user information?
-10. Should there be a custom short code option or only auto-generated codes?
-11. What happens if the same URL is shortened multiple times?
-12. Should stats be real-time or eventually consistent?
-13. Should there be pagination for stats if multiple URLs exist?
-14. What is the expected scale (requests per second, total URLs)?
-15. Should there be an admin interface or deletion capability?
+1. Should short codes be case-sensitive?
+2. Should the system prevent duplicate long URLs or create new short codes each time?
+3. What HTTP methods should each endpoint accept (GET, POST)?
+4. What response format (JSON, plain text, HTML)?
+5. Should there be an admin interface or API for managing/deleting short URLs?
+6. What is the expected data volume and retention period?
+7. Should the system support URL preview before redirect?
+8. Are there any restricted domains or URL patterns to block?
+9. Should stats be publicly accessible or require authentication?
+10. Should the system track PII (IP addresses) for analytics?
