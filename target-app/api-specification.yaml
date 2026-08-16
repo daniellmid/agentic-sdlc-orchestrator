@@ -1,0 +1,105 @@
+openapi: 3.0.3
+info:
+  title: URL Shortener API
+  version: 1.0.0
+  description: API for shortening URLs, redirecting, and viewing statistics
+
+paths:
+  /api/shorten:
+    post:
+      summary: Shorten a URL
+      operationId: shortenUrl
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - url
+              properties:
+                url:
+                  type: string
+                  format: uri
+                  description: The long URL to shorten
+                  example: "https://example.com/very/long/path"
+      responses:
+        '201':
+          description: URL successfully shortened
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  shortCode:
+                    type: string
+                    example: "abc123"
+                  shortUrl:
+                    type: string
+                    format: uri
+                    example: "http://localhost:8080/abc123"
+                  originalUrl:
+                    type: string
+                    format: uri
+                    example: "https://example.com/very/long/path"
+        '400':
+          description: Invalid URL format
+
+  /{shortCode}:
+    get:
+      summary: Redirect to original URL
+      operationId: redirect
+      parameters:
+        - name: shortCode
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The short code to redirect
+      responses:
+        '302':
+          description: Redirect to original URL
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+        '404':
+          description: Short code not found
+
+  /api/stats/{shortCode}:
+    get:
+      summary: Get statistics for a short code
+      operationId: getStats
+      parameters:
+        - name: shortCode
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The short code to get stats for
+      responses:
+        '200':
+          description: Statistics retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  shortCode:
+                    type: string
+                    example: "abc123"
+                  originalUrl:
+                    type: string
+                    format: uri
+                    example: "https://example.com/very/long/path"
+                  clickCount:
+                    type: integer
+                    description: Number of times the short URL was accessed
+                    example: 42
+                  createdAt:
+                    type: string
+                    format: date-time
+                    example: "2024-01-15T10:30:00Z"
+        '404':
+          description: Short code not found

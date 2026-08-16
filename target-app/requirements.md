@@ -1,48 +1,47 @@
-# URL Shortener Requirements Specification
+# URL Shortener Requirements
 
-## Core Features
+## Functional Requirements
 
-### 1. Shorten Endpoint
-- Accept a long URL and return a shortened code/URL
-- **Ambiguities:**
-  - What is the shortened URL format? (domain + code?)
-  - What character set for the short code? (alphanumeric, case-sensitive?)
-  - What is the code length? (fixed or variable?)
-  - How to handle duplicate long URLs? (return existing or create new?)
-  - Input validation rules for long URLs?
-  - Maximum URL length accepted?
-  - Authentication/authorization required?
-  - Rate limiting needed?
+### FR1: Shorten Endpoint
+- Accept a long URL and return a shortened URL
+- Generate unique short codes for each URL
+- Store mapping between short code and original URL
 
-### 2. Redirect Endpoint
-- Accept a short code and redirect to the original long URL
-- **Ambiguities:**
-  - HTTP status code for redirect? (301 permanent vs 302 temporary vs 307/308?)
-  - Behavior for non-existent codes? (404, custom error page?)
-  - Behavior for expired/deactivated links?
-  - Should redirect be tracked before or after response?
+### FR2: Redirect Endpoint
+- Accept a short code
+- Redirect user to the original long URL
+- Return 404 if short code does not exist
 
-### 3. Stats Endpoint
+### FR3: Stats Endpoint
 - Provide statistics for shortened URLs
-- **Ambiguities:**
-  - What metrics to track? (click count, timestamps, referrers, user agents, geography?)
-  - Stats scope: per short code, global, or both?
-  - Authentication required to view stats?
-  - Real-time or eventual consistency acceptable?
-  - Data retention period for analytics?
-  - Aggregation level (hourly, daily)?
+- Return data associated with a short code
 
-## Non-Functional Requirements (Unspecified)
-- Concurrency handling for collision prevention
-- Link expiration policy (time-based, usage-based, or permanent?)
-- Custom short codes vs auto-generated only
-- HTTPS enforcement
-- Data persistence guarantees
-- Performance targets (latency, throughput)
-- Monitoring and logging strategy
+## Non-Functional Requirements
 
-## Technical Context
-- Platform: Java 17, Spring Boot 3.x
-- Build: Gradle
-- Database: H2 (in-memory or file-based?)
-- Deployment model unspecified
+### NFR1: Technology Stack
+- Java 17
+- Spring Boot 3.x
+- Gradle build system
+- H2 in-memory database
+
+### NFR2: API Design
+- RESTful HTTP endpoints
+- JSON request/response format
+
+## Open Questions
+
+1. Should the shorten endpoint be idempotent (same URL returns same short code)?
+2. What statistics should the stats endpoint return (click count, creation date, last accessed)?
+3. Should there be authentication/authorization for creating or viewing stats?
+4. What is the length and character set for generated short codes?
+5. Should short codes expire after a certain time period?
+6. Should there be rate limiting on any endpoints?
+7. Should the system validate URLs before shortening (check format, reachability)?
+8. What HTTP status codes should be returned for various scenarios?
+9. Should redirect tracking be anonymous or capture user information?
+10. Should there be a custom short code option or only auto-generated codes?
+11. What happens if the same URL is shortened multiple times?
+12. Should stats be real-time or eventually consistent?
+13. Should there be pagination for stats if multiple URLs exist?
+14. What is the expected scale (requests per second, total URLs)?
+15. Should there be an admin interface or deletion capability?
