@@ -145,29 +145,39 @@ public final class Main {
 
         try (JournalWriter writer = new JournalWriter(journalPath)) {
             JournalReader reader = new JournalReader(journalPath);
-            LlmCallListener listener = new JournalingLlmCallListener(writer, runId);
-            LlmClient llmClient = new CachedFallbackClient(new ClaudeClient(), CACHE_DIR, listener);
 
-            Map<AgentType, Agent> agents = Map.of(
-                    AgentType.REQUIREMENTS,
-                    new RequirementsAgent(llmClient, TARGET_APP_ROOT, scenario.requirement()),
-                    AgentType.ARCHITECTURE, new ArchitectureAgent(llmClient, TARGET_APP_ROOT),
-                    AgentType.IMPLEMENTATION, new ImplementationAgent(llmClient, TARGET_APP_ROOT),
-                    AgentType.TEST, new TestAgent(llmClient, TARGET_APP_ROOT),
-                    AgentType.RELEASE_READINESS, new ReleaseReadinessAgent(llmClient, TARGET_APP_ROOT));
-
-            Map<String, Gate> gates = Map.of(
-                    EntryGate.RULE_ID, new EntryGate(),
-                    ExitGate.RULE_ID, new ExitGate(),
-                    ApprovalGate.RULE_ID, new ApprovalGate());
-            GateRegistry gateRegistry = new GateRegistry(gates);
-
-            PolicyEngine policyEngine = PolicyEngine.loadFromYaml(POLICIES_YAML);
-
-            Executor executor = new Executor(
-                    scenario.dag(), writer, reader, gateRegistry, agents, policyEngine, stopFlagPath);
+            // Journal the run as started before anything that can fail to construct —
+            // an operator told "Starting run <id>" must find that run in the journal,
+            // even if it never gets past building the LLM client. Guarded so resume
+            // (whose journal already has RUN_STARTED) doesn't duplicate it.
+            if (reader.readAll().isEmpty()) {
+                writer.append(runId, null, EventType.RUN_STARTED, 0, Actor.SYSTEM,
+                        runStartedDetail(scenario.scenarioId()), null);
+            }
 
             try {
+                LlmCallListener listener = new JournalingLlmCallListener(writer, runId);
+                LlmClient llmClient = new CachedFallbackClient(new ClaudeClient(), CACHE_DIR, listener);
+
+                Map<AgentType, Agent> agents = Map.of(
+                        AgentType.REQUIREMENTS,
+                        new RequirementsAgent(llmClient, TARGET_APP_ROOT, scenario.requirement()),
+                        AgentType.ARCHITECTURE, new ArchitectureAgent(llmClient, TARGET_APP_ROOT),
+                        AgentType.IMPLEMENTATION, new ImplementationAgent(llmClient, TARGET_APP_ROOT),
+                        AgentType.TEST, new TestAgent(llmClient, TARGET_APP_ROOT),
+                        AgentType.RELEASE_READINESS, new ReleaseReadinessAgent(llmClient, TARGET_APP_ROOT));
+
+                Map<String, Gate> gates = Map.of(
+                        EntryGate.RULE_ID, new EntryGate(),
+                        ExitGate.RULE_ID, new ExitGate(),
+                        ApprovalGate.RULE_ID, new ApprovalGate());
+                GateRegistry gateRegistry = new GateRegistry(gates);
+
+                PolicyEngine policyEngine = PolicyEngine.loadFromYaml(POLICIES_YAML);
+
+                Executor executor = new Executor(
+                        scenario.dag(), writer, reader, gateRegistry, agents, policyEngine, stopFlagPath);
+
                 WorkflowRun result = executor.run(runId, scenario.scenarioId());
                 printSummary(reader, result, out);
                 return exitCodeFor(result.status());
@@ -179,6 +189,10 @@ public final class Main {
         } catch (IOException e) {
             throw new OrchestrationException("Failed to open journal at " + journalPath, e);
         }
+    }
+
+    private static String runStartedDetail(String scenarioId) {
+        return toJson(Map.of("scenarioId", scenarioId));
     }
 
     private static int exitCodeFor(RunStatus status) {

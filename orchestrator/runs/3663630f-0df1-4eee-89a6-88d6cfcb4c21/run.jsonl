@@ -1,0 +1,2 @@
+{"seq":1,"runId":"3663630f-0df1-4eee-89a6-88d6cfcb4c21","ts":"2026-08-16T13:26:28.404175800Z","nodeId":null,"type":"RUN_STARTED","attempt":0,"actor":"SYSTEM","detail":"{\"scenarioId\":\"greenfield\"}","payloadHash":null}
+{"seq":2,"runId":"3663630f-0df1-4eee-89a6-88d6cfcb4c21","ts":"2026-08-16T13:26:28.847248400Z","nodeId":null,"type":"RUN_FAILED","attempt":0,"actor":"SYSTEM","detail":"ANTHROPIC_API_KEY environment variable is not set","payloadHash":null}

@@ -43,6 +43,21 @@ import java.util.List;
 abstract class AbstractLlmAgent implements Agent {
 
     private static final String TARGET_APP_PREFIX = "target-app/";
+
+    // A truncated response broke JSON parsing on the first live run (ArchitectureAgent,
+    // cut off mid-object). Keeping output small is cheaper insurance than raising
+    // max_tokens alone — a 8192-token cap still truncates an agent determined to write
+    // an exhaustive artifact.
+    private static final String OUTPUT_DISCIPLINE = """
+            Keep your response concise. Cap each artifact at roughly 100 lines — prefer a
+            focused, high-signal artifact over an exhaustive one. Return at most 2 artifacts.
+            """;
+
+    private static final String TARGET_STACK = """
+            The target application is Java 17 with Spring Boot 3.x, Gradle, and H2. Do not
+            propose or discuss other languages, frameworks, or stacks.
+            """;
+
     private static final String JSON_CONTRACT = """
             Respond with ONLY a single JSON object — no prose, no markdown fences — of this exact shape:
             {
@@ -94,7 +109,7 @@ abstract class AbstractLlmAgent implements Agent {
 
     @Override
     public final AgentResult execute(Node node, RunContext ctx) {
-        String system = rolePrompt() + "\n\n" + JSON_CONTRACT;
+        String system = rolePrompt() + "\n\n" + TARGET_STACK + "\n\n" + OUTPUT_DISCIPLINE + "\n\n" + JSON_CONTRACT;
         String user = PromptSanitizer.delimitUserContent(inputText(node, ctx));
         String rawOutput = llmClient.complete(system, user);
         return parseEnvelope(node, rawOutput);

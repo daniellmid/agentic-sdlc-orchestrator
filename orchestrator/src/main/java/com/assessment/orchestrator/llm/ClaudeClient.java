@@ -25,7 +25,8 @@ public final class ClaudeClient implements LlmClient {
     private static final String MODEL = "claude-sonnet-4-5";
     private static final String API_KEY_ENV = "ANTHROPIC_API_KEY";
     private static final String ANTHROPIC_VERSION = "2023-06-01";
-    private static final int MAX_TOKENS = 4096;
+    // 4096 truncated ArchitectureAgent's response mid-JSON on the first live run.
+    private static final int MAX_TOKENS = 8192;
 
     private final HttpClient httpClient;
     private final URI apiUrl;

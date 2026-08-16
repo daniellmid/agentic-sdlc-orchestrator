@@ -197,7 +197,18 @@ public final class Executor {
         int attempt = 1;
         while (true) {
             writer.append(runId, node.id(), EventType.NODE_STARTED, attempt, Actor.AGENT, null, null);
-            AgentResult result = agent.execute(node, context);
+
+            AgentResult result;
+            try {
+                result = agent.execute(node, context);
+            } catch (OrchestrationException e) {
+                writer.append(runId, node.id(), EventType.NODE_FAILED, attempt, Actor.AGENT, e.getMessage(), null);
+                if (scheduleRetryOrRollback(runId, node, attempt, policy)) {
+                    attempt++;
+                    continue;
+                }
+                return false;
+            }
             RunContext attemptContext = merge(context, result);
 
             GateResult failedExitGate = null;
@@ -247,16 +258,28 @@ public final class Executor {
             }
             writer.append(runId, node.id(), EventType.NODE_FAILED, attempt, Actor.AGENT, failureDetail, null);
 
-            if (attempt < policy.maxAttempts()) {
-                writer.append(runId, node.id(), EventType.RETRY_SCHEDULED, attempt, Actor.SYSTEM, null, null);
-                sleep(policy.backoffMs());
+            if (scheduleRetryOrRollback(runId, node, attempt, policy)) {
                 attempt++;
-            } else {
-                writer.append(runId, node.id(), EventType.ROLLBACK_STARTED, attempt, Actor.SYSTEM, null, null);
-                writer.append(runId, node.id(), EventType.ROLLBACK_COMPLETED, attempt, Actor.SYSTEM, null, null);
-                return false;
+                continue;
             }
+            return false;
         }
+    }
+
+    /**
+     * Journals the retry-or-give-up decision after a {@code NODE_FAILED} has
+     * already been written. @return true if the caller should retry (after
+     * backing off), false if it should give up (rollback already journaled).
+     */
+    private boolean scheduleRetryOrRollback(String runId, Node node, int attempt, RetryPolicy policy) {
+        if (attempt < policy.maxAttempts()) {
+            writer.append(runId, node.id(), EventType.RETRY_SCHEDULED, attempt, Actor.SYSTEM, null, null);
+            sleep(policy.backoffMs());
+            return true;
+        }
+        writer.append(runId, node.id(), EventType.ROLLBACK_STARTED, attempt, Actor.SYSTEM, null, null);
+        writer.append(runId, node.id(), EventType.ROLLBACK_COMPLETED, attempt, Actor.SYSTEM, null, null);
+        return false;
     }
 
     private static RunContext merge(RunContext base, AgentResult result) {

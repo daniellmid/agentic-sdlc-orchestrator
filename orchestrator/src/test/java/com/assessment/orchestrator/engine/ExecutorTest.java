@@ -1,5 +1,6 @@
 package com.assessment.orchestrator.engine;
 
+import com.assessment.orchestrator.OrchestrationException;
 import com.assessment.orchestrator.agent.Agent;
 import com.assessment.orchestrator.agent.AgentResult;
 import com.assessment.orchestrator.gate.Gate;
@@ -186,6 +187,36 @@ class ExecutorTest {
         long rollbackCount = events.stream().filter(e -> e.type() == EventType.ROLLBACK_COMPLETED).count();
         assertEquals(3, failedCount);
         assertEquals(1, rollbackCount);
+    }
+
+    @Test
+    void run_whenAgentThrowsOnFirstTwoAttemptsAndSucceedsOnThird_producesFailedRetryThenPassed() throws IOException {
+        AtomicInteger calls = new AtomicInteger();
+        Agent agent = agent((node, ctx) -> {
+            if (calls.incrementAndGet() < 3) {
+                throw new OrchestrationException("malformed JSON from LLM");
+            }
+            return passing(node.id());
+        });
+        Dag dag = new Dag("s", Map.of("a", node("a", Set.of(), List.of(), List.of(), 3)));
+
+        WorkflowRun run = runWithFreshJournal(dag, Map.of(AgentType.IMPLEMENTATION, agent), Map.of());
+
+        assertEquals(3, calls.get());
+        assertEquals(NodeStatus.PASSED, run.executions().get("a").status());
+
+        List<AuditEvent> events = new JournalReader(tempDir.resolve("run.jsonl")).readAll();
+        List<EventType> nodeEventTypes = events.stream()
+                .filter(e -> "a".equals(e.nodeId()))
+                .map(AuditEvent::type)
+                .filter(type -> type == EventType.NODE_STARTED || type == EventType.NODE_FAILED
+                        || type == EventType.RETRY_SCHEDULED || type == EventType.NODE_PASSED)
+                .toList();
+        assertEquals(
+                List.of(EventType.NODE_STARTED, EventType.NODE_FAILED, EventType.RETRY_SCHEDULED,
+                        EventType.NODE_STARTED, EventType.NODE_FAILED, EventType.RETRY_SCHEDULED,
+                        EventType.NODE_STARTED, EventType.NODE_PASSED),
+                nodeEventTypes);
     }
 
     // ---------- safe-stop ----------
