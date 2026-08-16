@@ -8,6 +8,7 @@ import com.assessment.orchestrator.graph.RetryPolicy;
 import com.assessment.orchestrator.policy.PolicyRule;
 import com.assessment.orchestrator.policy.PolicyViolation;
 import com.assessment.orchestrator.policy.Severity;
+import com.assessment.orchestrator.state.Artifact;
 import com.assessment.orchestrator.state.RunContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -20,6 +21,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CoverageMinRuleTest {
@@ -82,5 +84,22 @@ class CoverageMinRuleTest {
 
         assertEquals(1, violations.size());
         assertEquals("CONV-005", violations.get(0).ruleId());
+    }
+
+    @Test
+    void evaluate_whenReportPathHasModulePlaceholder_resolvesItToTheActualModule() {
+        PolicyRule rule = rule("{module}/build/reports/jacoco/test/jacocoTestReport.xml", 0.80);
+        AgentResult result = new AgentResult(true,
+                List.of(new Artifact("test", "code", "target-app/src/test/java/FooTest.java", "hash")),
+                List.of(), List.of(), "");
+
+        List<PolicyViolation> violations = new CoverageMinRule()
+                .evaluate(rule, node("test"), new RunContext(Map.of(), List.of()), result);
+
+        assertEquals(1, violations.size());
+        String message = violations.get(0).message();
+        assertFalse(message.contains("{module}"), "message still has an unresolved placeholder: " + message);
+        assertTrue(message.contains("target-app"), message);
+        assertTrue(message.contains("jacocoTestReport.xml"), message);
     }
 }

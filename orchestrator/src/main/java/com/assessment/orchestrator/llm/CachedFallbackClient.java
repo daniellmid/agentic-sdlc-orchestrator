@@ -65,13 +65,27 @@ public final class CachedFallbackClient implements LlmClient {
 
     @Override
     public String complete(String system, String user) {
+        return complete(system, user, false);
+    }
+
+    /**
+     * {@code bypassCache}: true when the caller (a node retry) cannot afford
+     * to replay a previously-failed response. Skips both the initial
+     * cache-hit short-circuit and the exhausted-retries fallback-to-cache —
+     * a bypass means "give me something fresh or nothing," never a stale
+     * replay.
+     */
+    @Override
+    public String complete(String system, String user, boolean bypassCache) {
         String key = cacheKey(system, user);
         Path cacheFile = cacheDir.resolve(key + ".json");
 
-        Optional<String> cached = readCache(cacheFile);
-        if (cached.isPresent()) {
-            listener.onCacheHit(key);
-            return cached.get();
+        if (!bypassCache) {
+            Optional<String> cached = readCache(cacheFile);
+            if (cached.isPresent()) {
+                listener.onCacheHit(key);
+                return cached.get();
+            }
         }
 
         RuntimeException lastFailure = null;
@@ -90,10 +104,12 @@ public final class CachedFallbackClient implements LlmClient {
             }
         }
 
-        Optional<String> fallback = readCache(cacheFile);
-        if (fallback.isPresent()) {
-            listener.onFallback(key, MAX_ATTEMPTS, lastFailure == null ? null : lastFailure.getMessage());
-            return fallback.get();
+        if (!bypassCache) {
+            Optional<String> fallback = readCache(cacheFile);
+            if (fallback.isPresent()) {
+                listener.onFallback(key, MAX_ATTEMPTS, lastFailure == null ? null : lastFailure.getMessage());
+                return fallback.get();
+            }
         }
         throw new OrchestrationException(
                 "LLM request failed after " + MAX_ATTEMPTS + " attempts and no cached response exists", lastFailure);

@@ -65,7 +65,7 @@ class TestAgentTest {
         TestAgent agent = new TestAgent(new StubLlmClient(json), targetAppRoot);
         Node node = node("test", Set.of("implementation"));
 
-        AgentResult result = agent.execute(node, ctx);
+        AgentResult result = agent.execute(node, ctx, 1);
 
         assertTrue(result.success());
         assertEquals(AgentType.TEST, agent.type());

@@ -76,7 +76,7 @@ class ExecutorTest {
             }
 
             @Override
-            public AgentResult execute(Node node, RunContext ctx) {
+            public AgentResult execute(Node node, RunContext ctx, int attempt) {
                 return behavior.apply(node, ctx);
             }
         };

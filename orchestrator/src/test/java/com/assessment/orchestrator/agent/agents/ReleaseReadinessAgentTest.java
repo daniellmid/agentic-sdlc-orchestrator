@@ -64,7 +64,7 @@ class ReleaseReadinessAgentTest {
         ReleaseReadinessAgent agent = new ReleaseReadinessAgent(new StubLlmClient(json), targetAppRoot);
         Node node = node("release-readiness", Set.of("implementation"));
 
-        AgentResult result = agent.execute(node, ctx);
+        AgentResult result = agent.execute(node, ctx, 1);
 
         assertTrue(result.success());
         assertEquals(AgentType.RELEASE_READINESS, agent.type());

@@ -164,4 +164,38 @@ class CachedFallbackClientTest {
 
         assertEquals("fresh-answer", result);
     }
+
+    @Test
+    void complete_whenBypassCacheIsTrue_skipsCacheHitAndCallsDelegate() throws IOException {
+        AtomicInteger calls = new AtomicInteger();
+        LlmClient delegate = (system, user) -> {
+            calls.incrementAndGet();
+            return "fresh-retry-answer";
+        };
+        String key = CachedFallbackClient.cacheKey("system", "user");
+        Files.writeString(cacheDir.resolve(key + ".json"), "{\"response\":\"stale-failed-answer\"}");
+
+        CachedFallbackClient client = new CachedFallbackClient(delegate, cacheDir);
+        String result = client.complete("system", "user", true);
+
+        assertEquals("fresh-retry-answer", result);
+        assertEquals(1, calls.get());
+    }
+
+    @Test
+    void complete_whenBypassCacheIsFalse_stillUsesCache() throws IOException {
+        AtomicInteger calls = new AtomicInteger();
+        LlmClient delegate = (system, user) -> {
+            calls.incrementAndGet();
+            throw new OrchestrationException("delegate should not be called on a cache hit");
+        };
+        String key = CachedFallbackClient.cacheKey("system", "user");
+        Files.writeString(cacheDir.resolve(key + ".json"), "{\"response\":\"cached-answer\"}");
+
+        CachedFallbackClient client = new CachedFallbackClient(delegate, cacheDir);
+        String result = client.complete("system", "user", false);
+
+        assertEquals("cached-answer", result);
+        assertEquals(0, calls.get());
+    }
 }

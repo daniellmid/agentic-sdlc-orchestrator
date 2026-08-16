@@ -5,6 +5,7 @@ import com.assessment.orchestrator.agent.AgentResult;
 import com.assessment.orchestrator.graph.Node;
 import com.assessment.orchestrator.policy.PolicyRule;
 import com.assessment.orchestrator.policy.PolicyViolation;
+import com.assessment.orchestrator.state.Artifact;
 import com.assessment.orchestrator.state.RunContext;
 
 import javax.xml.parsers.DocumentBuilder;
@@ -24,17 +25,29 @@ import java.util.List;
  * the {@code counter} type's covered/missed totals, and compares the ratio
  * to {@code threshold}. A missing report honours {@code onReportMissing} —
  * {@code BLOCK} fails closed rather than silently passing.
+ *
+ * <p>{@code reportPath} may carry a {@code {module}} placeholder (see
+ * policies.yaml's CONV-005) since the same rule applies to both
+ * {@code orchestrator} and {@code target-app}. It's resolved here from the
+ * result's own artifacts — {@code target-app/...} paths mean the
+ * {@code target-app} module, anything else means {@code orchestrator} —
+ * before the path is ever used to check existence or build a message, so a
+ * violation never surfaces the literal, unresolved placeholder.
  */
 public final class CoverageMinRule implements PolicyRuleEvaluator {
 
+    private static final String MODULE_PLACEHOLDER = "{module}";
+    private static final String TARGET_APP_PREFIX = "target-app/";
+
     @Override
     public List<PolicyViolation> evaluate(PolicyRule rule, Node node, RunContext priorContext, AgentResult result) {
-        Path reportPath = Path.of(rule.reportPath());
+        String resolvedReportPath = resolveModule(rule.reportPath(), result);
+        Path reportPath = Path.of(resolvedReportPath);
         if (!Files.exists(reportPath)) {
             if ("BLOCK".equals(rule.onReportMissing())) {
                 return List.of(new PolicyViolation(rule.id(), rule.severity(),
                         "Coverage report missing at " + reportPath + "; failing closed per onReportMissing=BLOCK",
-                        rule.reportPath()));
+                        resolvedReportPath));
             }
             return List.of();
         }
@@ -44,9 +57,20 @@ public final class CoverageMinRule implements PolicyRuleEvaluator {
             return List.of(new PolicyViolation(rule.id(), rule.severity(),
                     String.format("%s coverage %.1f%% is below threshold %.1f%%",
                             rule.counter(), ratio * 100, rule.threshold() * 100),
-                    rule.reportPath()));
+                    resolvedReportPath));
         }
         return List.of();
+    }
+
+    private String resolveModule(String reportPathTemplate, AgentResult result) {
+        if (!reportPathTemplate.contains(MODULE_PLACEHOLDER)) {
+            return reportPathTemplate;
+        }
+        boolean isTargetApp = result.artifacts().stream()
+                .map(Artifact::path)
+                .anyMatch(path -> path.startsWith(TARGET_APP_PREFIX));
+        String module = isTargetApp ? "target-app" : "orchestrator";
+        return reportPathTemplate.replace(MODULE_PLACEHOLDER, module);
     }
 
     private double parseCoverageRatio(Path reportPath, String counterType) {

@@ -200,7 +200,7 @@ public final class Executor {
 
             AgentResult result;
             try {
-                result = agent.execute(node, context);
+                result = agent.execute(node, context, attempt);
             } catch (OrchestrationException e) {
                 writer.append(runId, node.id(), EventType.NODE_FAILED, attempt, Actor.AGENT, e.getMessage(), null);
                 if (scheduleRetryOrRollback(runId, node, attempt, policy)) {

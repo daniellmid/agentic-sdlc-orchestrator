@@ -108,10 +108,12 @@ abstract class AbstractLlmAgent implements Agent {
     }
 
     @Override
-    public final AgentResult execute(Node node, RunContext ctx) {
+    public final AgentResult execute(Node node, RunContext ctx, int attempt) {
         String system = rolePrompt() + "\n\n" + TARGET_STACK + "\n\n" + OUTPUT_DISCIPLINE + "\n\n" + JSON_CONTRACT;
         String user = PromptSanitizer.delimitUserContent(inputText(node, ctx));
-        String rawOutput = llmClient.complete(system, user);
+        // A retry (attempt > 1) bypasses the cache — replaying a previously-failed
+        // response would make the retry unwinnable.
+        String rawOutput = llmClient.complete(system, user, attempt > 1);
         return parseEnvelope(node, rawOutput);
     }
 
