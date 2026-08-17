@@ -2,17 +2,12 @@ openapi: 3.0.3
 info:
   title: URL Shortener API
   version: 1.0.0
-  description: RESTful API for URL shortening service
-
-servers:
-  - url: http://localhost:8080
-    description: Local development server
-
+  description: Enhanced URL shortener with custom aliases and expiration
 paths:
-  /api/shorten:
+  /api/urls:
     post:
-      summary: Shorten a URL
-      operationId: shortenUrl
+      summary: Create shortened URL
+      operationId: createShortUrl
       requestBody:
         required: true
         content:
@@ -20,145 +15,103 @@ paths:
             schema:
               type: object
               required:
-                - url
+                - originalUrl
               properties:
-                url:
+                originalUrl:
                   type: string
                   format: uri
-                  example: "https://www.example.com/very/long/url/path"
+                  example: https://example.com/very/long/path
+                customAlias:
+                  type: string
+                  pattern: '^[a-z0-9-]{1,50}$'
+                  example: my-link
+                  description: Optional custom alias (lowercase alphanumeric+hyphen, max 50 chars)
+                expiresAt:
+                  type: string
+                  format: date-time
+                  example: 2024-12-31T23:59:59Z
+                  description: Optional expiration timestamp (ISO 8601)
       responses:
-        '200':
-          description: URL shortened successfully (existing or new)
+        '201':
+          description: Short URL created
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ShortenResponse'
-        '400':
-          description: Invalid URL format
+                type: object
+                properties:
+                  shortUrl:
+                    type: string
+                    example: http://localhost:8080/my-link
+                  alias:
+                    type: string
+                    example: my-link
+                  expiresAt:
+                    type: string
+                    format: date-time
+                    nullable: true
+        '409':
+          description: Alias already exists
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-
-  /{shortCode}:
+        '400':
+          description: Invalid request (malformed alias or expiration)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /{alias}:
     get:
       summary: Redirect to original URL
-      operationId: redirect
+      operationId: resolveAlias
       parameters:
-        - name: shortCode
+        - name: alias
           in: path
           required: true
           schema:
             type: string
-            pattern: '^[a-zA-Z0-9]{6}$'
-          example: "abc123"
+            pattern: '^[a-zA-Z0-9-]{1,50}$'
       responses:
         '302':
-          description: Temporary redirect to original URL
+          description: Redirect to original URL
           headers:
             Location:
               schema:
                 type: string
                 format: uri
         '404':
-          description: Short code not found
+          description: Alias not found
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-
-  /api/stats/{shortCode}:
-    get:
-      summary: Get statistics for a short code
-      operationId: getStats
-      parameters:
-        - name: shortCode
-          in: path
-          required: true
-          schema:
-            type: string
-            pattern: '^[a-zA-Z0-9]{6}$'
-          example: "abc123"
-      responses:
-        '200':
-          description: Statistics retrieved successfully
+        '410':
+          description: Link expired
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/StatsResponse'
-        '404':
-          description: Short code not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: Link expired
+                  expiredAt:
+                    type: string
+                    format: date-time
+                    example: 2024-01-15T10:30:00Z
+                  message:
+                    type: string
+                    example: This shortened link expired on 2024-01-15 at 10:30 UTC
 components:
   schemas:
-    ShortenResponse:
-      type: object
-      required:
-        - shortCode
-        - shortUrl
-        - originalUrl
-      properties:
-        shortCode:
-          type: string
-          example: "abc123"
-        shortUrl:
-          type: string
-          format: uri
-          example: "http://localhost:8080/abc123"
-        originalUrl:
-          type: string
-          format: uri
-          example: "https://www.example.com/very/long/url/path"
-
-    StatsResponse:
-      type: object
-      required:
-        - shortCode
-        - originalUrl
-        - clickCount
-        - createdAt
-      properties:
-        shortCode:
-          type: string
-          example: "abc123"
-        originalUrl:
-          type: string
-          format: uri
-          example: "https://www.example.com/very/long/url/path"
-        clickCount:
-          type: integer
-          format: int64
-          example: 42
-        createdAt:
-          type: string
-          format: date-time
-          example: "2024-01-15T10:30:00Z"
-        lastAccessedAt:
-          type: string
-          format: date-time
-          nullable: true
-          example: "2024-01-16T14:22:33Z"
-
     ErrorResponse:
       type: object
-      required:
-        - timestamp
-        - status
-        - error
-        - path
       properties:
-        timestamp:
-          type: string
-          format: date-time
-        status:
-          type: integer
         error:
           type: string
         message:
           type: string
-        path:
+        timestamp:
           type: string
+          format: date-time

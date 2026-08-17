@@ -1,0 +1,108 @@
+openapi: 3.0.3
+info:
+  title: URL Shortener API
+  version: 2.0.0
+  description: Extended URL shortener with custom aliases and expiration
+paths:
+  /api/urls:
+    post:
+      summary: Create shortened URL
+      operationId: createShortUrl
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - originalUrl
+              properties:
+                originalUrl:
+                  type: string
+                  format: uri
+                  example: https://example.com/very/long/path
+                customAlias:
+                  type: string
+                  pattern: '^[a-z0-9-]{1,50}$'
+                  example: my-link
+                  description: Optional custom alias (lowercase alphanumeric+hyphen, max 50 chars)
+                expiresAt:
+                  type: string
+                  format: date-time
+                  example: 2025-12-31T23:59:59Z
+                  description: Optional absolute expiration timestamp
+      responses:
+        '201':
+          description: URL shortened successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  shortUrl:
+                    type: string
+                    example: http://localhost:8080/abc123
+                  alias:
+                    type: string
+                    example: abc123
+                  originalUrl:
+                    type: string
+                    example: https://example.com/very/long/path
+                  expiresAt:
+                    type: string
+                    format: date-time
+                    nullable: true
+        '409':
+          description: Alias already exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Invalid request
+  /{alias}:
+    get:
+      summary: Redirect to original URL
+      operationId: redirectToOriginal
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema:
+            type: string
+            example: abc123
+      responses:
+        '302':
+          description: Redirect to original URL
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+        '404':
+          description: Alias not found
+        '410':
+          description: Link expired
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: Link expired
+                  expiredAt:
+                    type: string
+                    format: date-time
+components:
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+        timestamp:
+          type: string
+          format: date-time

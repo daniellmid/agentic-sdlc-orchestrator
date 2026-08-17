@@ -1,19 +1,16 @@
 package com.urlshortener.service;
 
-import com.urlshortener.entity.ClickEvent;
-import com.urlshortener.entity.ShortenedUrl;
 import com.urlshortener.exception.ApplicationException;
-import com.urlshortener.repository.ClickEventRepository;
-import com.urlshortener.repository.ShortenedUrlRepository;
+import com.urlshortener.model.ShortenedUrl;
+import com.urlshortener.repository.UrlRepository;
+import com.urlshortener.validation.AliasValidator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import java.time.LocalDateTime;
-import java.util.Arrays;
-import java.util.Collections;
+import java.time.Instant;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -26,140 +23,137 @@ import static org.mockito.Mockito.*;
 class UrlShortenerServiceTest {
 
     @Mock
-    private ShortenedUrlRepository shortenedUrlRepository;
+    private UrlRepository urlRepository;
 
     @Mock
-    private ClickEventRepository clickEventRepository;
-
-    @Mock
-    private CodeGeneratorService codeGeneratorService;
+    private AliasValidator aliasValidator;
 
     @InjectMocks
     private UrlShortenerService urlShortenerService;
 
     @Test
-    void shortenUrl_newUrl_generatesCodeAndSaves() {
-        String longUrl = "https://example.com/path";
-        String code = "abc123";
-        when(shortenedUrlRepository.findByLongUrl(longUrl)).thenReturn(Optional.empty());
-        when(codeGeneratorService.generate()).thenReturn(code);
-        when(shortenedUrlRepository.existsByShortCode(code)).thenReturn(false);
+    void createShortUrl_whenCustomAliasProvided_savesNormalizedAlias() {
+        String originalUrl = "https://example.com";
+        String customAlias = "MyAlias";
+        String normalizedAlias = "myalias";
+        Instant expiresAt = Instant.now().plusSeconds(3600);
 
-        String result = urlShortenerService.shortenUrl(longUrl);
+        when(aliasValidator.validateAndNormalize(customAlias)).thenReturn(normalizedAlias);
+        when(urlRepository.existsByAliasIgnoreCase(normalizedAlias)).thenReturn(false);
+        when(urlRepository.save(any(ShortenedUrl.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        assertThat(result).isEqualTo("null/abc123");
-        verify(shortenedUrlRepository).save(any(ShortenedUrl.class));
-        verify(codeGeneratorService).generate();
+        ShortenedUrl result = urlShortenerService.createShortUrl(originalUrl, customAlias, expiresAt);
+
+        assertThat(result.getAlias()).isEqualTo(normalizedAlias);
+        assertThat(result.getOriginalUrl()).isEqualTo(originalUrl);
+        assertThat(result.getExpiresAt()).isEqualTo(expiresAt);
+        verify(aliasValidator).validateAndNormalize(customAlias);
+        verify(urlRepository).save(any(ShortenedUrl.class));
     }
 
     @Test
-    void shortenUrl_existingUrl_returnsExistingCode() {
-        String longUrl = "https://example.com/path";
-        ShortenedUrl existing = new ShortenedUrl();
-        existing.setShortCode("xyz789");
-        existing.setLongUrl(longUrl);
-        when(shortenedUrlRepository.findByLongUrl(longUrl)).thenReturn(Optional.of(existing));
+    void createShortUrl_whenAliasExists_throwsApplicationException() {
+        String normalizedAlias = "existingalias";
+        when(aliasValidator.validateAndNormalize(anyString())).thenReturn(normalizedAlias);
+        when(urlRepository.existsByAliasIgnoreCase(normalizedAlias)).thenReturn(true);
 
-        String result = urlShortenerService.shortenUrl(longUrl);
-
-        assertThat(result).isEqualTo("null/xyz789");
-        verify(shortenedUrlRepository, never()).save(any());
-        verify(codeGeneratorService, never()).generate();
-    }
-
-    @Test
-    void shortenUrl_codeCollision_throwsApplicationException() {
-        String longUrl = "https://example.com/path";
-        String code = "collision";
-        when(shortenedUrlRepository.findByLongUrl(longUrl)).thenReturn(Optional.empty());
-        when(codeGeneratorService.generate()).thenReturn(code);
-        when(shortenedUrlRepository.existsByShortCode(code)).thenReturn(true);
-
-        assertThatThrownBy(() -> urlShortenerService.shortenUrl(longUrl))
+        assertThatThrownBy(() -> urlShortenerService.createShortUrl("https://example.com", "existingAlias", null))
             .isInstanceOf(ApplicationException.class)
-            .hasMessageContaining("Code collision occurred");
+            .hasMessageContaining("already exists")
+            .hasFieldOrPropertyWithValue("errorCode", "ALIAS_EXISTS")
+            .hasFieldOrPropertyWithValue("httpStatus", 409);
 
-        verify(shortenedUrlRepository, never()).save(any());
+        verify(urlRepository, never()).save(any());
     }
 
     @Test
-    void resolveCode_existingCode_returnsLongUrl() {
-        String code = "abc123";
-        String longUrl = "https://example.com/original";
-        ShortenedUrl url = new ShortenedUrl();
-        url.setShortCode(code);
-        url.setLongUrl(longUrl);
-        when(shortenedUrlRepository.findByShortCode(code)).thenReturn(Optional.of(url));
+    void createShortUrl_whenNoCustomAliasProvided_generatesRandomAlias() {
+        when(urlRepository.existsByAliasIgnoreCase(anyString())).thenReturn(false);
+        when(urlRepository.save(any(ShortenedUrl.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        String result = urlShortenerService.resolveCode(code);
+        ShortenedUrl result = urlShortenerService.createShortUrl("https://example.com", null, null);
 
-        assertThat(result).isEqualTo(longUrl);
+        assertThat(result.getAlias()).isNotNull().hasSize(8);
+        verify(aliasValidator, never()).validateAndNormalize(anyString());
     }
 
     @Test
-    void resolveCode_nonExistentCode_throwsApplicationException() {
-        String code = "missing";
-        when(shortenedUrlRepository.findByShortCode(code)).thenReturn(Optional.empty());
+    void createShortUrl_whenRandomAliasCollisionOccurs_retriesGeneration() {
+        when(urlRepository.existsByAliasIgnoreCase(anyString()))
+            .thenReturn(true)
+            .thenReturn(true)
+            .thenReturn(false);
+        when(urlRepository.save(any(ShortenedUrl.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        assertThatThrownBy(() -> urlShortenerService.resolveCode(code))
+        ShortenedUrl result = urlShortenerService.createShortUrl("https://example.com", "", null);
+
+        assertThat(result.getAlias()).isNotNull();
+        verify(urlRepository, times(3)).existsByAliasIgnoreCase(anyString());
+    }
+
+    @Test
+    void resolveAndRedirect_whenAliasExists_returnsOriginalUrl() {
+        String alias = "myalias";
+        String originalUrl = "https://example.com";
+        ShortenedUrl shortenedUrl = new ShortenedUrl();
+        shortenedUrl.setAlias(alias);
+        shortenedUrl.setOriginalUrl(originalUrl);
+        shortenedUrl.setExpiresAt(null);
+
+        when(aliasValidator.normalize(alias)).thenReturn(alias);
+        when(urlRepository.findByAliasIgnoreCase(alias)).thenReturn(Optional.of(shortenedUrl));
+
+        String result = urlShortenerService.resolveAndRedirect(alias);
+
+        assertThat(result).isEqualTo(originalUrl);
+    }
+
+    @Test
+    void resolveAndRedirect_whenAliasNotFound_throwsApplicationException() {
+        String alias = "nonexistent";
+        when(aliasValidator.normalize(alias)).thenReturn(alias);
+        when(urlRepository.findByAliasIgnoreCase(alias)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> urlShortenerService.resolveAndRedirect(alias))
             .isInstanceOf(ApplicationException.class)
-            .hasMessageContaining("Short code not found");
+            .hasMessageContaining("not found")
+            .hasFieldOrPropertyWithValue("errorCode", "NOT_FOUND")
+            .hasFieldOrPropertyWithValue("httpStatus", 404);
     }
 
     @Test
-    void getStats_existingCode_returnsClickStats() {
-        String code = "abc123";
-        LocalDateTime first = LocalDateTime.of(2024, 1, 1, 10, 0);
-        LocalDateTime last = LocalDateTime.of(2024, 1, 2, 15, 30);
-        ClickEvent event1 = new ClickEvent();
-        event1.setClickedAt(first);
-        ClickEvent event2 = new ClickEvent();
-        event2.setClickedAt(last);
-        
-        when(shortenedUrlRepository.existsByShortCode(code)).thenReturn(true);
-        when(clickEventRepository.findByShortCodeOrderByClickedAtAsc(code))
-            .thenReturn(Arrays.asList(event1, event2));
+    void resolveAndRedirect_whenLinkExpired_throwsApplicationException() {
+        String alias = "expiredalias";
+        Instant pastTime = Instant.now().minusSeconds(3600);
+        ShortenedUrl shortenedUrl = new ShortenedUrl();
+        shortenedUrl.setAlias(alias);
+        shortenedUrl.setOriginalUrl("https://example.com");
+        shortenedUrl.setExpiresAt(pastTime);
 
-        UrlShortenerService.ClickStats stats = urlShortenerService.getStats(code);
+        when(aliasValidator.normalize(alias)).thenReturn(alias);
+        when(urlRepository.findByAliasIgnoreCase(alias)).thenReturn(Optional.of(shortenedUrl));
 
-        assertThat(stats.code()).isEqualTo(code);
-        assertThat(stats.clickCount()).isEqualTo(2);
-        assertThat(stats.firstClick()).isEqualTo(first);
-        assertThat(stats.lastClick()).isEqualTo(last);
-    }
-
-    @Test
-    void getStats_noClicks_returnsZeroCountWithNullTimestamps() {
-        String code = "abc123";
-        when(shortenedUrlRepository.existsByShortCode(code)).thenReturn(true);
-        when(clickEventRepository.findByShortCodeOrderByClickedAtAsc(code))
-            .thenReturn(Collections.emptyList());
-
-        UrlShortenerService.ClickStats stats = urlShortenerService.getStats(code);
-
-        assertThat(stats.clickCount()).isEqualTo(0);
-        assertThat(stats.firstClick()).isNull();
-        assertThat(stats.lastClick()).isNull();
-    }
-
-    @Test
-    void getStats_nonExistentCode_throwsApplicationException() {
-        String code = "missing";
-        when(shortenedUrlRepository.existsByShortCode(code)).thenReturn(false);
-
-        assertThatThrownBy(() -> urlShortenerService.getStats(code))
+        assertThatThrownBy(() -> urlShortenerService.resolveAndRedirect(alias))
             .isInstanceOf(ApplicationException.class)
-            .hasMessageContaining("Short code not found");
+            .hasMessageContaining("expired")
+            .hasFieldOrPropertyWithValue("errorCode", "LINK_EXPIRED")
+            .hasFieldOrPropertyWithValue("httpStatus", 410);
     }
 
     @Test
-    void recordClick_validData_savesClickEvent() {
-        String code = "abc123";
-        String ip = "192.168.1.1";
-        String userAgent = "Mozilla/5.0";
+    void resolveAndRedirect_whenNotExpired_returnsOriginalUrl() {
+        String alias = "activealias";
+        Instant futureTime = Instant.now().plusSeconds(3600);
+        ShortenedUrl shortenedUrl = new ShortenedUrl();
+        shortenedUrl.setAlias(alias);
+        shortenedUrl.setOriginalUrl("https://example.com");
+        shortenedUrl.setExpiresAt(futureTime);
 
-        urlShortenerService.recordClick(code, ip, userAgent);
+        when(aliasValidator.normalize(alias)).thenReturn(alias);
+        when(urlRepository.findByAliasIgnoreCase(alias)).thenReturn(Optional.of(shortenedUrl));
 
-        verify(clickEventRepository).save(any(ClickEvent.class));
+        String result = urlShortenerService.resolveAndRedirect(alias);
+
+        assertThat(result).isEqualTo("https://example.com");
     }
 }

@@ -1,98 +1,78 @@
-# URL Shortener Service
+# URL Shortener Service - Release Candidate
 
 ## Overview
-A Spring Boot 3.x REST API that generates short codes for long URLs, tracks click counts, and provides redirect and statistics endpoints.
+Spring Boot 3.x REST service for URL shortening with custom alias and expiration support.
 
-## Technology Stack
-- **Runtime**: Java 17
-- **Framework**: Spring Boot 3.x
-- **Build Tool**: Gradle
-- **Database**: H2 (in-memory)
-- **Persistence**: JPA/Hibernate
+**Tech Stack:** Java 17, Spring Boot 3.x, Gradle, H2 (in-memory)
 
-## Architecture
-Three-tier layered architecture:
-- **Controller Layer**: REST endpoints for shortening, redirecting, and statistics
-- **Service Layer**: Business logic for short code generation, validation, and click tracking
-- **Repository Layer**: JPA data access with atomic operations
+## Key Features
+- Auto-generated 8-char UUIDs or user-defined aliases (alphanumeric + hyphen, max 50 chars)
+- Optional link expiration with absolute timestamps
+- Case-insensitive alias matching with lowercase normalization
+- HTTP 410 Gone for expired links with ISO 8601 timestamp metadata
 
-## Domain Model
-`UrlMapping` entity with:
-- `shortCode`: 6-character alphanumeric (a-z, A-Z, 0-9), unique indexed
-- `longUrl`: Original URL (max 2048 chars, http/https only)
-- `clickCount`: Atomic increment counter
-- `createdAt`: Immutable timestamp
+## Critical Implementation Decisions
 
-## Key Design Decisions
+### Alias Validation (requirements-decision-0, impact-analysis-decision-0)
+- **Normalization:** All aliases converted to lowercase before storage
+- **Allowed characters:** [a-z0-9-]{1,50}
+- **Uniqueness:** DB UNIQUE constraint + case-insensitive pre-check (existsByAliasIgnoreCase)
 
-### Short Code Generation (requirements-decision-3, requirements-decision-4)
-- **Format**: 6-character case-sensitive alphanumeric
-- **Method**: Random generation with collision retry (max 5 attempts)
-- **Collision Handling**: Uses `existsByShortCode()` check before insert
+### Expiration Handling (requirements-decision-1, implementation-decision-1)
+- **Storage:** Nullable `expiresAt` column (Instant)
+- **Validation:** In-memory timestamp comparison on redirect: `expiresAt.isBefore(Instant.now())`
+- **Expired links:** Retained in database, return HTTP 410 with JSON body containing expiration timestamp
 
-### URL Handling (requirements-decision-2)
-- **Deduplication**: Same long URL generates NEW short codes each time
-- **Validation**: Requires http:// or https:// scheme, max 2048 characters
+### Auto-Generation Collision Avoidance (implementation-decision-3)
+- **Strategy:** Retry loop (max 10 attempts) with case-insensitive existence check
+- **Alias format:** First 8 chars of UUID v4
+- **Failure mode:** HTTP 500 after 10 collisions (ApplicationException)
 
-### Click Tracking (architecture-decision-2, implementation-decision-1)
-- **Atomicity**: Database-level increment via `@Modifying` JPQL UPDATE
-- **Race Conditions**: Prevented by row-level locking in UPDATE statement
-
-### Redirect Behavior (requirements-decision-1)
-- **Status Code**: 302 (temporary) instead of 301 (permanent)
-- **Rationale**: Allows URL changes and preserves click tracking
-
-### Statistics (requirements-decision-0)
-- **Tracked Metrics**: Click count and creation timestamp only
-- **Not Tracked**: IP addresses, user agents, geographic data, referrers
-
-## HTTP API Endpoints
-
-### POST /api/shorten
-- **Request**: `{"longUrl": "https://example.com/very/long/path"}`
-- **Response**: `{"shortUrl": "http://localhost:8080/abc123"}` (201 Created)
-- **Errors**: 400 Bad Request for invalid URLs
-
-### GET /{shortCode}
-- **Response**: 302 redirect to long URL
-- **Side Effect**: Atomically increments click count
-- **Errors**: 404 Not Found if code doesn't exist
-
-### GET /api/stats/{shortCode}
-- **Response**: `{"longUrl": "...", "clickCount": 42, "createdAt": "2024-01-15T10:30:00Z"}` (200 OK)
-- **Errors**: 404 Not Found if code doesn't exist
-
-## Database Schema
-```sql
-CREATE TABLE url_mappings (
-  id BIGINT AUTO_INCREMENT PRIMARY KEY,
-  short_code VARCHAR(6) NOT NULL UNIQUE,
-  long_url VARCHAR(2048) NOT NULL,
-  click_count BIGINT NOT NULL DEFAULT 0,
-  created_at TIMESTAMP NOT NULL
-);
-CREATE UNIQUE INDEX idx_short_code ON url_mappings(short_code);
+## Database Schema (requirements-decision-2)
 ```
+Table: shortened_url
+- id (PK, auto-increment)
+- original_url (VARCHAR, NOT NULL)
+- alias (VARCHAR(50), UNIQUE, NOT NULL)
+- expires_at (TIMESTAMP, NULLABLE, INDEXED)
+- created_at (TIMESTAMP, NOT NULL)
+```
+
+## API Contract Highlights (architecture-decision-0, architecture-decision-2)
+- **Path parameters:** Accept mixed-case input (e.g. `/r/MyAlias`), normalize internally
+- **Response bodies:** Omit `expiresAt` field when null (not serialized)
+- **Error responses:** Structured JSON with `errorCode`, `message`, optional `expiredAt`
+
+## Known Limitations
+1. **H2 in-memory database:** Data lost on restart, unsuitable for production
+2. **No distributed uniqueness:** Race conditions possible under concurrent alias creation
+3. **10-attempt retry cap:** Random alias generation may fail in collision storms (unlikely with 62^8 space)
+4. **No expiration cleanup:** Expired records accumulate indefinitely
+5. **Case-insensitive queries:** Performance depends on DB collation; H2 may require LOWER() function
+6. **No rate limiting:** Vulnerable to alias exhaustion attacks
+7. **Expiration check race:** `Instant.now()` evaluated in-app, not DB; clock skew risk in distributed deployments
 
 ## Build & Run
 ```bash
-./gradlew bootRun
-```
-Service runs on `http://localhost:8080`
-
-## Testing
-```bash
-./gradlew test
+./gradlew bootRun  # Starts on port 8080
+./gradlew test     # Unit + integration tests
 ```
 
-## Limitations & Assumptions
-1. **H2 In-Memory**: Data lost on restart, no persistence layer
-2. **No Authentication**: All endpoints publicly accessible
-3. **No Rate Limiting**: Vulnerable to abuse/DoS
-4. **Single Instance**: No distributed coordination for short code uniqueness
-5. **No Expiration**: Short codes never expire or get recycled
-6. **No Custom Codes**: Users cannot specify their own short codes
-7. **No Deletion**: No API to remove or update URL mappings
-8. **Collision Retry Limit**: Fails after 5 collisions (probability ~10^-9 with 6 alphanumeric chars)
-9. **No URL Normalization**: `example.com` and `example.com/` treated as different URLs
-10. **No Malicious URL Filtering**: Does not check against phishing/malware databases
+## Production Readiness Gaps
+- Replace H2 with PostgreSQL/MySQL (case-insensitive collation: `CITEXT` or `utf8mb4_unicode_ci`)
+- Add scheduled cleanup job for expired links (requirements-decision-1 deferred decision)
+- Implement distributed lock for alias generation (e.g., Redis SETNX)
+- Add observability: metrics for collision rate, expiration hit rate, alias generation latency
+- Configure connection pooling and transaction timeout
+
+## Testing Coverage
+- ✓ Alias normalization (uppercase → lowercase)
+- ✓ Custom alias uniqueness conflict (HTTP 409)
+- ✓ Expiration boundary (just-expired vs. future)
+- ✓ Case-insensitive redirect (`/r/ABC` == `/r/abc`)
+- ✗ Concurrent alias creation race conditions
+- ✗ UUID collision retry exhaustion
+- ✗ Clock skew impact on expiration
+
+## Deployment Checklist
+See RELEASE_CHECKLIST.md

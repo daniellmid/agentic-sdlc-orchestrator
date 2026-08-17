@@ -1,95 +1,134 @@
-# Release Checklist
+# Release Readiness Checklist
 
-## Pre-Release Verification
+## Pre-Deployment Validation
 
-### Code Quality
-- [ ] All unit tests pass (`./gradlew test`)
-- [ ] Integration tests verify end-to-end flows (shorten → redirect → stats)
-- [ ] Code coverage ≥80% for service and repository layers
-- [ ] No compiler warnings or deprecation notices
-- [ ] Static analysis clean (SpotBugs, PMD, Checkstyle)
+### Database Migration (CRITICAL)
+- [ ] **Replace H2 with production database**  
+  Risk: Data loss on restart (H2 in-memory)  
+  Action: Configure PostgreSQL/MySQL with persistent volume
 
-### Functional Requirements (from requirements-decision-*)
-- [ ] POST /api/shorten creates 6-char alphanumeric codes (requirements-decision-3)
-- [ ] Same long URL generates NEW codes each time (requirements-decision-2)
-- [ ] GET /{shortCode} returns 302 redirect (requirements-decision-1)
-- [ ] GET /api/stats returns clickCount and createdAt (requirements-decision-0)
-- [ ] Click tracking atomically increments on redirect (architecture-decision-2)
-- [ ] Short code collision retry works (max 5 attempts) (requirements-decision-4)
+- [ ] **Verify UNIQUE constraint on `alias` column**  
+  Derived from: requirements-decision-0, implementation-decision-3  
+  Test: Attempt duplicate alias insertion, expect constraint violation
 
-### API Contract
-- [ ] OpenAPI/Swagger spec matches implementation
-- [ ] HTTP status codes match architecture-decision-5:
-  - POST /api/shorten: 201 Created, 400 Bad Request
-  - GET /{shortCode}: 302 Found, 404 Not Found
-  - GET /api/stats/{shortCode}: 200 OK, 404 Not Found
-- [ ] URL validation enforces http/https and 2048 char limit (architecture-decision-3)
+- [ ] **Confirm case-insensitive collation**  
+  Derived from: architecture-decision-0  
+  Test: Insert 'TestAlias', query 'testalias' → should match  
+  PostgreSQL: Use `CITEXT` type or `LOWER(alias)` index  
+  MySQL: Use `utf8mb4_unicode_ci` collation
 
-### Database
-- [ ] H2 schema auto-created with correct constraints (implementation-decision-0)
-- [ ] Unique index on short_code exists and enforced
-- [ ] Click increment query tested under concurrent load (implementation-decision-1)
-- [ ] UrlMapping entity immutability verified (implementation-decision-2)
+- [ ] **Add index on `expires_at` column**  
+  Derived from: requirements-decision-4  
+  Query: `CREATE INDEX idx_expires_at ON shortened_url(expires_at);`
 
-### Configuration
-- [ ] application.properties/yml configured for target environment
-- [ ] H2 console disabled in production profile
-- [ ] Logging level appropriate (INFO for prod, DEBUG for dev)
-- [ ] Server port configured (default 8080)
+### Configuration Review
 
-## Known Limitations to Document
+- [ ] **Set production database connection pool**  
+  Min size: 5, Max size: 20 (baseline; tune under load)  
+  Timeout: 30s connection, 5s statement
 
-### Critical (Must Communicate)
-- [ ] **Data Loss on Restart**: H2 in-memory DB loses all data when service stops
-- [ ] **No Authentication**: All endpoints publicly accessible without auth
-- [ ] **No Rate Limiting**: Service vulnerable to spam/abuse
-- [ ] **Single Instance Only**: No coordination for distributed deployment
+- [ ] **Configure transaction timeout**  
+  Default: 30s for `@Transactional` methods  
+  Risk: Unbounded retries in `generateRandomAlias()` lock DB connections
 
-### Important (Should Communicate)
-- [ ] **No Expiration**: Short codes never expire or get recycled
-- [ ] **No Custom Codes**: Users cannot choose their own short codes
-- [ ] **No Deletion API**: Cannot remove or update existing mappings
-- [ ] **No URL Sanitization**: Does not filter malicious/phishing URLs
-- [ ] **Case Sensitivity**: Short codes are case-sensitive (abc123 ≠ ABC123)
+- [ ] **Disable H2 console in production**  
+  Property: `spring.h2.console.enabled=false`
 
-### Minor (Nice to Document)
-- [ ] **No Analytics**: Only basic click count tracked
-- [ ] **No URL Normalization**: Trailing slashes treated as different URLs
-- [ ] **Collision Failure**: 5-retry limit may fail under extreme load (1 in 10^9 probability)
+- [ ] **Enable HTTPS for OpenAPI spec**  
+  Derived from: architecture-decision-0  
+  Update: `servers[].url` in OpenAPI YAML to production domain
 
-## Deployment
+### Risk Mitigation
 
-### Build Artifacts
-- [ ] JAR built successfully (`./gradlew bootJar`)
-- [ ] JAR size reasonable (<50MB)
-- [ ] Manifest includes correct main class
+- [ ] **Load test alias generation under concurrency**  
+  Scenario: 100 concurrent requests creating random aliases  
+  Success criteria: <1% HTTP 500 errors, <500ms p99 latency  
+  Known gap: No distributed lock (see README limitations #2)
 
-### Runtime Environment
-- [ ] Java 17 runtime available on target system
-- [ ] Sufficient memory allocated (recommend ≥512MB heap)
-- [ ] Port 8080 available or server.port configured
+- [ ] **Verify expiration timestamp handling across timezones**  
+  Derived from: implementation-decision-1  
+  Test: Create link with `expiresAt=2025-06-01T00:00:00Z`, redirect at `2025-06-01T00:00:01Z` → expect HTTP 410  
+  Risk: Clock skew between app servers (limitation #7)
 
-### Smoke Tests (Post-Deployment)
-- [ ] Service starts without errors
-- [ ] Health endpoint responds (if implemented)
-- [ ] POST /api/shorten creates short URL
-- [ ] GET /{shortCode} redirects correctly
-- [ ] GET /api/stats returns valid data
-- [ ] Click count increments on each redirect
+- [ ] **Test mixed-case alias redirect**  
+  Derived from: architecture-decision-0  
+  Scenario: Create `/abc`, access `/ABC`, `/aBc` → all resolve to same URL
 
-## Rollback Plan
-- [ ] Previous JAR version available
-- [ ] Rollback procedure documented
-- [ ] Data migration plan (N/A for H2 in-memory)
+- [ ] **Simulate UUID collision storm**  
+  Test: Mock `UUID.randomUUID()` to return repeating 8-char prefixes  
+  Expected: HTTP 500 after 10 attempts (implementation-decision-3)  
+  Mitigation: Monitor collision rate metric (not yet implemented)
 
-## Post-Release Monitoring
-- [ ] Application logs monitored for errors
-- [ ] Response time metrics tracked
-- [ ] 4xx/5xx error rates monitored
-- [ ] Database connection pool health checked
+### Security & Compliance
 
-## Sign-Off
-- [ ] Tech Lead approval
-- [ ] QA sign-off on test results
-- [ ] Product Owner acceptance of limitations
-- [ ] Operations team notified of deployment
+- [ ] **Validate SSRF protection in original URL**  
+  Risk: Users input `http://169.254.169.254/...` (AWS metadata)  
+  Gap: No URL validation implemented (out of scope for this iteration)  
+  Recommendation: Add allowlist/denylist for redirect targets
+
+- [ ] **Rate limit alias creation endpoint**  
+  Risk: Alias space exhaustion attack (limitation #6)  
+  Baseline: 10 requests/minute per IP
+
+- [ ] **Log sensitive data handling**  
+  Confirm: `original_url` not logged in plain text  
+  Compliance: GDPR Article 32 (if storing user-identifiable URLs)
+
+### Monitoring & Observability
+
+- [ ] **Enable metrics for:**  
+  - Alias generation attempts (counter: `alias.generation.attempts`)  
+  - Collision retries (histogram: `alias.generation.collisions`)  
+  - Expiration check outcomes (counter: `redirect.expired` vs. `redirect.success`)  
+  - Redirect latency (histogram: `redirect.duration`)
+
+- [ ] **Configure alerting thresholds:**  
+  - Alias generation failure rate >0.1% → page  
+  - p99 redirect latency >200ms → warn  
+  - DB connection pool exhaustion → page
+
+- [ ] **Structured logging validation**  
+  Derived from: implementation-decision-2  
+  Confirm: HTTP 410 responses log `expiredAt` timestamp  
+
+### Regression Testing
+
+- [ ] **Run full integration test suite**  
+  Coverage gaps (from README): No concurrency or clock skew tests  
+
+- [ ] **Backward compatibility check**  
+  Derived from: requirements-decision-2  
+  Verify: Existing shortened URLs (pre-expiration feature) still resolve  
+  Test: Query rows where `expires_at IS NULL` → should redirect successfully
+
+### Documentation
+
+- [ ] **Update API documentation with production URL**  
+- [ ] **Document expiration cleanup policy**  
+  Open question: When/how to purge expired links (requirements-decision-1 deferred)
+
+- [ ] **Publish risk register** (see RISK_REGISTER.md if created)
+
+## Go/No-Go Criteria
+
+**BLOCKING (must resolve before release):**
+1. H2 database replaced with persistent store
+2. Case-insensitive uniqueness verified on production DB
+3. HTTPS enabled for API endpoints
+
+**HIGH (resolve within 1 sprint post-release):**
+4. Rate limiting implemented
+5. Expiration cleanup job scheduled
+6. Collision rate monitoring added
+
+**MEDIUM (technical debt):**
+7. Distributed alias generation lock
+8. SSRF protection in URL validation
+9. Clock skew mitigation (NTP sync verification)
+
+---
+
+**Sign-off Required:**
+- [ ] Engineering Lead (database migration verified)
+- [ ] SRE (monitoring/alerting configured)
+- [ ] Security (rate limiting + SSRF assessment)

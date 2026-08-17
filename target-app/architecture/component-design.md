@@ -1,96 +1,62 @@
-# Component Design
+# Component Design: URL Shortener Enhancement
 
-## System Architecture
+## System Overview
+Extends existing URL shortener with custom aliases and expiration capabilities.
 
-```
-┌─────────────┐
-│   Client    │
-└──────┬──────┘
-       │ HTTP/JSON
-       ▼
-┌─────────────────────────────────┐
-│      Controller Layer           │
-│  - UrlShortenerController       │
-│  - RedirectController           │
-│  - StatsController              │
-└────────┬────────────────────────┘
-         │
-         ▼
-┌─────────────────────────────────┐
-│      Service Layer              │
-│  - UrlShortenerService          │
-│    • generateShortCode()        │
-│    • shortenUrl()               │
-│    • resolveShortCode()         │
-│    • recordClick()              │
-│    • getStats()                 │
-└────────┬────────────────────────┘
-         │
-         ▼
-┌─────────────────────────────────┐
-│   Repository Layer              │
-│  - UrlMappingRepository         │
-│    (Spring Data JPA)            │
-└────────┬────────────────────────┘
-         │
-         ▼
-┌─────────────────────────────────┐
-│      H2 Database                │
-│  Table: url_mappings            │
-│    - id (PK)                    │
-│    - short_code (UNIQUE INDEX)  │
-│    - long_url                   │
-│    - click_count                │
-│    - created_at                 │
-└─────────────────────────────────┘
-```
+## Components
 
-## Component Responsibilities
+### 1. REST API Layer
+**Responsibility**: HTTP endpoint handling
+- `UrlShortenController`: POST /api/urls (create), GET /{alias} (redirect)
+- Request/Response DTOs: `CreateUrlRequest`, `CreateUrlResponse`, `ExpiredLinkResponse`
+- Validation: alias format, expiration timestamp validity
 
-### Controller Layer
-- **UrlShortenerController**: POST /api/shorten - validates input, delegates to service
-- **RedirectController**: GET /{shortCode} - resolves code, returns 302 redirect
-- **StatsController**: GET /api/stats/{shortCode} - retrieves usage statistics
+### 2. Service Layer
+**Responsibility**: Business logic orchestration
+- `UrlShortenerService`:
+  - `createShortUrl(originalUrl, customAlias, expiresAt)`: validates alias, generates if needed, persists
+  - `resolveAlias(alias)`: retrieves URL, checks expiration, returns target or throws ExpiredException
+  - `generateAlias()`: existing auto-generation logic (6-char alphanumeric)
+- `AliasValidator`: enforces lowercase normalization, character set [a-z0-9-], length ≤50
 
-### Service Layer
-- **UrlShortenerService**: Core business logic
-  - Generate random 6-char alphanumeric codes
-  - Retry on collision (up to 5 attempts)
-  - Validate URL format (http/https schemes)
-  - Persist mappings with timestamp
-  - Increment click count atomically
+### 3. Data Access Layer
+**Responsibility**: Persistence operations
+- `UrlMappingRepository` (Spring Data JPA):
+  - `findByAliasIgnoreCase(String)`: case-insensitive lookup
+  - `existsByAliasIgnoreCase(String)`: collision detection
+- `UrlMapping` entity: id, originalUrl, alias, expiresAt, createdAt
 
-### Repository Layer
-- **UrlMappingRepository**: Spring Data JPA interface
-  - findByShortCode(String): Optional<UrlMapping>
-  - Atomic increment for click tracking
-
-### Domain Model
-- **UrlMapping** (JPA Entity)
-  - Long id (auto-generated)
-  - String shortCode (unique, indexed)
-  - String longUrl (max 2048 chars)
-  - Long clickCount (default 0)
-  - LocalDateTime createdAt
+### 4. Exception Handling
+- `ExpiredLinkException`: mapped to HTTP 410
+- `AliasConflictException`: mapped to HTTP 409
+- `GlobalExceptionHandler`: consistent error responses
 
 ## Data Flow
-
-### Shorten Flow
-1. POST /api/shorten with {"url": "..."}
-2. Validate URL format
-3. Generate random 6-char code
-4. Check uniqueness, retry if collision
-5. Persist UrlMapping with clickCount=0
-6. Return {shortCode, shortUrl, longUrl}
+### Create Flow
+1. Controller receives CreateUrlRequest
+2. Validator normalizes alias to lowercase, checks format
+3. Service checks uniqueness via repository
+4. If no alias provided, generate via existing algorithm
+5. Persist UrlMapping with expiresAt (nullable)
+6. Return shortened URL
 
 ### Redirect Flow
-1. GET /{shortCode}
-2. Lookup UrlMapping by shortCode
-3. If found: increment clickCount, return 302 with Location header
-4. If not found: return 404
+1. Controller receives GET /{alias}
+2. Service queries repository (case-insensitive)
+3. If not found: HTTP 404
+4. If found but expiresAt < now: throw ExpiredLinkException → HTTP 410
+5. If valid: HTTP 302 redirect to originalUrl
 
-### Stats Flow
-1. GET /api/stats/{shortCode}
-2. Lookup UrlMapping by shortCode
-3. Return {shortCode, longUrl, clickCount, createdAt}
-4. If not found: return 404
+## Database Schema Extension
+```sql
+ALTER TABLE url_mapping ADD COLUMN alias VARCHAR(50);
+ALTER TABLE url_mapping ADD COLUMN expires_at TIMESTAMP;
+CREATE INDEX idx_expires_at ON url_mapping(expires_at);
+ALTER TABLE url_mapping ADD CONSTRAINT uk_alias UNIQUE(alias);
+```
+
+## Key Patterns
+- **Repository Pattern**: abstracts H2 data access
+- **Service Facade**: encapsulates business rules
+- **DTO Pattern**: decouples API contracts from domain
+- **Exception Translation**: domain exceptions → HTTP status codes
