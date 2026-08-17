@@ -29,6 +29,9 @@ class ArchitectureAgentTest {
     @TempDir
     Path targetAppRoot;
 
+    @TempDir
+    Path generatedRoot;
+
     private static final class CapturingLlmClient implements LlmClient {
         String lastUser;
         private final String response;
@@ -70,7 +73,7 @@ class ArchitectureAgentTest {
                 }
                 """;
         CapturingLlmClient llm = new CapturingLlmClient(json);
-        ArchitectureAgent agent = new ArchitectureAgent(llm, targetAppRoot);
+        ArchitectureAgent agent = new ArchitectureAgent(llm, targetAppRoot, generatedRoot);
         Node node = node("architecture", Set.of("requirements"));
 
         AgentResult result = agent.execute(node, seededContext(), 1, List.of());
@@ -84,7 +87,7 @@ class ArchitectureAgentTest {
     @Test
     void execute_whenLlmReturnsMalformedJson_throwsOrchestrationException() throws IOException {
         CapturingLlmClient llm = new CapturingLlmClient("{not valid json");
-        ArchitectureAgent agent = new ArchitectureAgent(llm, targetAppRoot);
+        ArchitectureAgent agent = new ArchitectureAgent(llm, targetAppRoot, generatedRoot);
         Node node = node("architecture", Set.of("requirements"));
         RunContext ctx = seededContext();
 
@@ -102,7 +105,7 @@ class ArchitectureAgentTest {
                 }
                 """;
         CapturingLlmClient llm = new CapturingLlmClient(json);
-        ArchitectureAgent agent = new ArchitectureAgent(llm, targetAppRoot);
+        ArchitectureAgent agent = new ArchitectureAgent(llm, targetAppRoot, generatedRoot);
         Node node = node("architecture", Set.of("requirements"));
         RunContext ctx = seededContext();
 

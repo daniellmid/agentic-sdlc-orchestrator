@@ -28,7 +28,7 @@ class PolicyEngineTest {
             Path.of("src", "main", "resources", "policies.yaml");
 
     @TempDir
-    Path targetAppRoot;
+    Path generatedRoot;
 
     private static Node node(String id) {
         return new Node(id, AgentType.IMPLEMENTATION, Set.of(), List.of(), List.of(),
@@ -36,8 +36,8 @@ class PolicyEngineTest {
     }
 
     @Test
-    void evaluate_whenRuleScopedToTargetApp_doesNotFireOnOrchestratorSource() {
-        PolicyEngine engine = PolicyEngine.loadFromYaml(POLICIES_YAML, targetAppRoot);
+    void evaluate_whenRuleScopedToGenerated_doesNotFireOnOrchestratorSource() {
+        PolicyEngine engine = PolicyEngine.loadFromYaml(POLICIES_YAML, generatedRoot);
         AgentResult result = new AgentResult(true,
                 List.of(new Artifact("impl", "code",
                         "orchestrator/src/main/java/com/assessment/orchestrator/engine/Foo.java", "hash")),
@@ -59,19 +59,19 @@ class PolicyEngineTest {
 
     @Test
     void evaluate_whenNewRuleIsAddedToRuleSet_firesWithoutCodeChange() throws IOException {
-        PolicyEngine baseline = PolicyEngine.loadFromYaml(POLICIES_YAML, targetAppRoot);
+        PolicyEngine baseline = PolicyEngine.loadFromYaml(POLICIES_YAML, generatedRoot);
         PolicyRule custom = new PolicyRule("CUSTOM-001", "ENGINEERING_STANDARDS", "No TODO markers",
                 List.of(AgentType.IMPLEMENTATION), "**/*.java", "REGEX_DENY", "TODO",
                 null, null, null, null, Severity.WARN, "remove the TODO");
         List<PolicyRule> combined = new ArrayList<>(baseline.rules());
         combined.add(custom);
-        PolicyEngine engine = new PolicyEngine(combined, targetAppRoot);
+        PolicyEngine engine = new PolicyEngine(combined, generatedRoot);
 
-        Path artifactFile = targetAppRoot.resolve("src/main/java/Foo.java");
+        Path artifactFile = generatedRoot.resolve("src/main/java/Foo.java");
         Files.createDirectories(artifactFile.getParent());
         Files.writeString(artifactFile, "// TODO: finish this later\n");
         AgentResult result = new AgentResult(true,
-                List.of(new Artifact("impl", "code", "target-app/src/main/java/Foo.java", "hash")),
+                List.of(new Artifact("impl", "code", "generated/src/main/java/Foo.java", "hash")),
                 List.of(), List.of(), "rawOutput is irrelevant now");
 
         List<PolicyViolation> violations = engine.evaluate(node("impl"), new RunContext(Map.of(), List.of()), result);

@@ -26,6 +26,9 @@ class ReleaseReadinessAgentTest {
     @TempDir
     Path targetAppRoot;
 
+    @TempDir
+    Path generatedRoot;
+
     private static final class StubLlmClient implements LlmClient {
         private final String response;
 
@@ -47,10 +50,10 @@ class ReleaseReadinessAgentTest {
     @Test
     void execute_whenLlmReturnsWellFormedEnvelope_parsesIntoAgentResultAndWritesReadmeUnderTargetApp()
             throws IOException {
-        Files.createDirectories(targetAppRoot.resolve("src/main/java"));
-        Files.writeString(targetAppRoot.resolve("src/main/java/UrlService.java"), "class UrlService {}");
+        Files.createDirectories(generatedRoot.resolve("src/main/java"));
+        Files.writeString(generatedRoot.resolve("src/main/java/UrlService.java"), "class UrlService {}");
         Artifact sourceArtifact =
-                new Artifact("implementation", "code", "target-app/src/main/java/UrlService.java", "hash");
+                new Artifact("implementation", "code", "generated/src/main/java/UrlService.java", "hash");
         RunContext ctx = new RunContext(Map.of("implementation", sourceArtifact), List.of());
 
         String json = """
@@ -61,7 +64,8 @@ class ReleaseReadinessAgentTest {
                   "ambiguities": []
                 }
                 """;
-        ReleaseReadinessAgent agent = new ReleaseReadinessAgent(new StubLlmClient(json), targetAppRoot);
+        ReleaseReadinessAgent agent =
+                new ReleaseReadinessAgent(new StubLlmClient(json), targetAppRoot, generatedRoot);
         Node node = node("release-readiness", Set.of("implementation"));
 
         AgentResult result = agent.execute(node, ctx, 1, List.of());

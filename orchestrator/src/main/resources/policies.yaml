@@ -54,7 +54,7 @@ rules:
       Inbound URLs are untrusted. The shortener must reject non-http(s) schemes
       to prevent stored XSS and local file access via redirect.
     appliesTo: [IMPLEMENTATION]
-    scope: "**/target-app/**/model/**"
+    scope: "**/generated/**/model/**"
     type: REGEX_REQUIRE
     pattern: "@Pattern"
     severity: BLOCK
@@ -74,14 +74,16 @@ rules:
   - id: CHG-002
     category: CHANGE_CONTROL
     description: >
-      Agents may not write outside target-app/. The orchestrator does not
-      modify itself.
+      Agents may not write outside generated/. generated/ is a run-artifact
+      directory, never wired into the Gradle build, so an incomplete or
+      inconsistent generation can never break target-app/'s real compile.
+      The orchestrator does not modify itself.
     appliesTo: [IMPLEMENTATION, TEST]
     scope: "**"
     type: PATH_DENY
-    pattern: "^(?!target-app/).*"
+    pattern: "^(?!generated/).*"
     severity: BLOCK
-    remediation: "Constrain the agent's output path to target-app/."
+    remediation: "Constrain the agent's output path to generated/."
 
   - id: CHG-003
     category: CHANGE_CONTROL
@@ -99,7 +101,7 @@ rules:
     category: ENGINEERING_STANDARDS
     description: Constructor injection only. No field-level @Autowired.
     appliesTo: [IMPLEMENTATION]
-    scope: "**/target-app/**/*.java"
+    scope: "**/generated/**/*.java"
     type: REGEX_DENY
     pattern: "@Autowired\\s+(private|protected|public)"
     severity: BLOCK
@@ -111,7 +113,7 @@ rules:
       No HTTP concerns in the service layer. Services throw
       ApplicationException; only controllers speak HTTP.
     appliesTo: [IMPLEMENTATION]
-    scope: "**/target-app/**/service/**"
+    scope: "**/generated/**/service/**"
     type: REGEX_DENY
     pattern: "ResponseEntity|HttpStatus|HttpServletRequest"
     severity: BLOCK
@@ -122,7 +124,7 @@ rules:
     description: >
       No business logic in controllers. Controllers delegate to a service.
     appliesTo: [IMPLEMENTATION]
-    scope: "**/target-app/**/controller/**"
+    scope: "**/generated/**/controller/**"
     type: REGEX_DENY
     pattern: "(repository\\.|new\\s+\\w+Service\\()"
     severity: BLOCK
@@ -192,7 +194,7 @@ rules:
       Validation must run against the RESOLVED IP, not the hostname string,
       or DNS rebinding defeats it.
     appliesTo: [IMPLEMENTATION]
-    scope: "**/target-app/**/service/**"
+    scope: "**/generated/**/service/**"
     type: REGEX_REQUIRE
     pattern: "(DestinationValidator|isPrivateAddress|SsrfGuard)"
     severity: BLOCK
@@ -206,7 +208,7 @@ rules:
       Short codes must not be enumerable. Sequential counters encoded to
       Base62 let an attacker walk every link in the system (IDOR).
     appliesTo: [IMPLEMENTATION]
-    scope: "**/target-app/**/service/**"
+    scope: "**/generated/**/service/**"
     type: REGEX_DENY
     pattern: "(counter\\+\\+|sequence\\.next|AtomicLong.*incrementAndGet.*encode)"
     severity: BLOCK
@@ -234,7 +236,7 @@ rules:
     description: >
       Unauthenticated write endpoints require rate limiting.
     appliesTo: [IMPLEMENTATION]
-    scope: "**/target-app/**/controller/**"
+    scope: "**/generated/**/controller/**"
     type: REGEX_REQUIRE
     pattern: "(RateLimit|Bucket|@Throttle)"
     severity: WARN

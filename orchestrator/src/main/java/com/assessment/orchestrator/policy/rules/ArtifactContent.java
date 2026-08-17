@@ -15,19 +15,24 @@ import java.nio.file.Path;
  * line breaks, so a multiline regex with {@code (?m)^} anchors can never
  * match against it. The file on disk has real newlines; that's what content
  * rules must scan.
+ *
+ * <p>Content rules only ever apply to IMPLEMENTATION/TEST artifacts (see
+ * policies.yaml's {@code appliesTo}), which live under {@code generated/} —
+ * a run-artifact directory outside the real {@code target-app/} build, so
+ * incomplete generation can never break it.
  */
 final class ArtifactContent {
 
-    private static final String TARGET_APP_PREFIX = "target-app/";
+    private static final String GENERATED_PREFIX = "generated/";
 
     private ArtifactContent() {
     }
 
     /** @return the artifact's file content, or {@code null} if nothing has been written there. */
-    static String read(Path targetAppRoot, Artifact artifact) {
+    static String read(Path generatedRoot, Artifact artifact) {
         String path = artifact.path();
-        String relative = path.startsWith(TARGET_APP_PREFIX) ? path.substring(TARGET_APP_PREFIX.length()) : path;
-        Path resolved = targetAppRoot.resolve(relative);
+        String relative = path.startsWith(GENERATED_PREFIX) ? path.substring(GENERATED_PREFIX.length()) : path;
+        Path resolved = generatedRoot.resolve(relative);
         if (!Files.exists(resolved)) {
             return null;
         }

@@ -38,28 +38,30 @@ import java.util.Map;
  * in-scope artifact's file off disk rather than scanning {@code rawOutput}
  * — the raw JSON envelope has newlines JSON-escaped as literal {@code \n},
  * which a multiline {@code (?m)^}-anchored regex can never match. That
- * means those evaluators need to know where {@code target-app/} actually
- * is, so {@code evaluators} is built per instance from {@code targetAppRoot}
+ * means those evaluators need to know where {@code generated/} actually
+ * is — a run-artifact directory outside the real {@code target-app/} build,
+ * never compiled, so incomplete generation can never break it — so
+ * {@code evaluators} is built per instance from {@code generatedRoot}
  * rather than being a fixed static map.
  */
 public final class PolicyEngine {
 
     private static final String CLASSPATH_RESOURCE = "/policies.yaml";
-    private static final Path DEFAULT_TARGET_APP_ROOT = Path.of("target-app");
+    private static final Path DEFAULT_GENERATED_ROOT = Path.of("generated");
 
     private final Map<String, PolicyRuleEvaluator> evaluators;
     private final List<PolicyRule> rules;
 
     public PolicyEngine(List<PolicyRule> rules) {
-        this(rules, DEFAULT_TARGET_APP_ROOT);
+        this(rules, DEFAULT_GENERATED_ROOT);
     }
 
-    public PolicyEngine(List<PolicyRule> rules, Path targetAppRoot) {
+    public PolicyEngine(List<PolicyRule> rules, Path generatedRoot) {
         this.rules = List.copyOf(rules);
         this.evaluators = Map.of(
-                "REGEX_DENY", new RegexDenyRule(targetAppRoot),
-                "REGEX_REQUIRE", new RegexRequireRule(targetAppRoot),
-                "REGEX_REQUIRE_ALL", new RegexRequireAllRule(targetAppRoot),
+                "REGEX_DENY", new RegexDenyRule(generatedRoot),
+                "REGEX_REQUIRE", new RegexRequireRule(generatedRoot),
+                "REGEX_REQUIRE_ALL", new RegexRequireAllRule(generatedRoot),
                 "PATH_TOUCHED", new PathTouchedRule(),
                 "PATH_DENY", new PathDenyRule(),
                 "DELETION_DETECTED", new DeletionDetectedRule(),
@@ -75,35 +77,35 @@ public final class PolicyEngine {
     }
 
     /** Production path — loads {@code /policies.yaml} from the classpath. */
-    public static PolicyEngine loadFromClasspath(Path targetAppRoot) {
+    public static PolicyEngine loadFromClasspath(Path generatedRoot) {
         try (InputStream in = PolicyEngine.class.getResourceAsStream(CLASSPATH_RESOURCE)) {
             if (in == null) {
                 throw new OrchestrationException("Policy resource not found on classpath: " + CLASSPATH_RESOURCE);
             }
-            return parse(in, targetAppRoot);
+            return parse(in, generatedRoot);
         } catch (IOException e) {
             throw new OrchestrationException("Failed to load policy rules from classpath " + CLASSPATH_RESOURCE, e);
         }
     }
 
     public static PolicyEngine loadFromClasspath() {
-        return loadFromClasspath(DEFAULT_TARGET_APP_ROOT);
+        return loadFromClasspath(DEFAULT_GENERATED_ROOT);
     }
 
     /** Test seam — loads a policies.yaml file directly from the filesystem. */
-    public static PolicyEngine loadFromYaml(Path yamlPath, Path targetAppRoot) {
+    public static PolicyEngine loadFromYaml(Path yamlPath, Path generatedRoot) {
         try (InputStream in = Files.newInputStream(yamlPath)) {
-            return parse(in, targetAppRoot);
+            return parse(in, generatedRoot);
         } catch (IOException e) {
             throw new OrchestrationException("Failed to load policy rules from " + yamlPath, e);
         }
     }
 
     public static PolicyEngine loadFromYaml(Path yamlPath) {
-        return loadFromYaml(yamlPath, DEFAULT_TARGET_APP_ROOT);
+        return loadFromYaml(yamlPath, DEFAULT_GENERATED_ROOT);
     }
 
-    private static PolicyEngine parse(InputStream in, Path targetAppRoot) {
+    private static PolicyEngine parse(InputStream in, Path generatedRoot) {
         Yaml yaml = new Yaml();
         Map<String, Object> root = yaml.load(in);
         @SuppressWarnings("unchecked")
@@ -112,7 +114,7 @@ public final class PolicyEngine {
         for (Map<String, Object> raw : rawRules) {
             rules.add(parseRule(raw));
         }
-        return new PolicyEngine(rules, targetAppRoot);
+        return new PolicyEngine(rules, generatedRoot);
     }
 
     @SuppressWarnings("unchecked")

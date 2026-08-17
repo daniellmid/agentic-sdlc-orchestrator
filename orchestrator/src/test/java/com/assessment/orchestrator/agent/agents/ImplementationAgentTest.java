@@ -26,6 +26,9 @@ class ImplementationAgentTest {
     @TempDir
     Path targetAppRoot;
 
+    @TempDir
+    Path generatedRoot;
+
     private static final class StubLlmClient implements LlmClient {
         private final String response;
 
@@ -45,7 +48,7 @@ class ImplementationAgentTest {
     }
 
     @Test
-    void execute_whenLlmReturnsWellFormedEnvelope_parsesIntoAgentResultAndWritesSourceUnderTargetApp()
+    void execute_whenLlmReturnsWellFormedEnvelope_parsesIntoAgentResultAndWritesSourceUnderGenerated()
             throws IOException {
         Files.createDirectories(targetAppRoot.resolve("openapi"));
         Files.writeString(targetAppRoot.resolve("openapi/spec.yaml"), "openapi: 3.0.0");
@@ -54,14 +57,14 @@ class ImplementationAgentTest {
 
         String json = """
                 {
-                  "artifacts": [{"path": "target-app/src/main/java/com/assessment/urlshortener/service/UrlService.java", \
+                  "artifacts": [{"path": "generated/src/main/java/com/assessment/urlshortener/service/UrlService.java", \
                 "kind": "code", "content": "class UrlService {}"}],
                   "decisions": [{"question": "short code strategy", "choice": "SecureRandom Base62", \
                 "rationale": "avoids enumeration", "derivedFrom": []}],
                   "ambiguities": []
                 }
                 """;
-        ImplementationAgent agent = new ImplementationAgent(new StubLlmClient(json), targetAppRoot);
+        ImplementationAgent agent = new ImplementationAgent(new StubLlmClient(json), targetAppRoot, generatedRoot);
         Node node = node("implementation", Set.of("architecture"));
 
         AgentResult result = agent.execute(node, ctx, 1, List.of());
@@ -69,8 +72,8 @@ class ImplementationAgentTest {
         assertTrue(result.success());
         assertEquals(AgentType.IMPLEMENTATION, agent.type());
         assertEquals(1, result.artifacts().size());
-        assertTrue(result.artifacts().get(0).path().startsWith("target-app/"));
+        assertTrue(result.artifacts().get(0).path().startsWith("generated/"));
         assertTrue(Files.exists(
-                targetAppRoot.resolve("src/main/java/com/assessment/urlshortener/service/UrlService.java")));
+                generatedRoot.resolve("src/main/java/com/assessment/urlshortener/service/UrlService.java")));
     }
 }

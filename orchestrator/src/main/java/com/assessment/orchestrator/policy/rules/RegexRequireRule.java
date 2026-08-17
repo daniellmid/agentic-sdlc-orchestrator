@@ -19,10 +19,10 @@ import java.util.regex.Pattern;
  */
 public final class RegexRequireRule implements PolicyRuleEvaluator {
 
-    private final Path targetAppRoot;
+    private final Path generatedRoot;
 
-    public RegexRequireRule(Path targetAppRoot) {
-        this.targetAppRoot = targetAppRoot;
+    public RegexRequireRule(Path generatedRoot) {
+        this.generatedRoot = generatedRoot;
     }
 
     @Override
@@ -33,7 +33,7 @@ public final class RegexRequireRule implements PolicyRuleEvaluator {
         }
         Pattern pattern = Pattern.compile(rule.pattern());
         boolean satisfied = scoped.stream()
-                .map(artifact -> ArtifactContent.read(targetAppRoot, artifact))
+                .map(artifact -> ArtifactContent.read(generatedRoot, artifact))
                 .anyMatch(content -> content != null && pattern.matcher(content).find());
         if (!satisfied) {
             return List.of(new PolicyViolation(rule.id(), rule.severity(),

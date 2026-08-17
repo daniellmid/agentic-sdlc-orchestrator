@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class RegexRequireRuleTest {
 
     @TempDir
-    Path targetAppRoot;
+    Path generatedRoot;
 
     private static Node node(String id) {
         return new Node(id, AgentType.IMPLEMENTATION, Set.of(), List.of(), List.of(),
@@ -39,7 +39,7 @@ class RegexRequireRuleTest {
     }
 
     private void writeFile(String relativePath, String content) throws IOException {
-        Path resolved = targetAppRoot.resolve(relativePath);
+        Path resolved = generatedRoot.resolve(relativePath);
         Files.createDirectories(resolved.getParent());
         Files.writeString(resolved, content);
     }
@@ -49,10 +49,10 @@ class RegexRequireRuleTest {
         writeFile("model/UrlRequest.java", "public class UrlRequest { String url; }\n");
         PolicyRule rule = requireRule("**/model/**");
         AgentResult result = new AgentResult(true,
-                List.of(new Artifact("impl", "code", "target-app/model/UrlRequest.java", "hash")),
+                List.of(new Artifact("impl", "code", "generated/model/UrlRequest.java", "hash")),
                 List.of(), List.of(), "rawOutput is irrelevant now");
 
-        List<PolicyViolation> violations = new RegexRequireRule(targetAppRoot)
+        List<PolicyViolation> violations = new RegexRequireRule(generatedRoot)
                 .evaluate(rule, node("impl"), new RunContext(Map.of(), List.of()), result);
 
         assertEquals(1, violations.size());
@@ -64,10 +64,10 @@ class RegexRequireRuleTest {
         writeFile("model/UrlRequest.java", "@Pattern(regexp = \"^https?://\") String url;\n");
         PolicyRule rule = requireRule("**/model/**");
         AgentResult result = new AgentResult(true,
-                List.of(new Artifact("impl", "code", "target-app/model/UrlRequest.java", "hash")),
+                List.of(new Artifact("impl", "code", "generated/model/UrlRequest.java", "hash")),
                 List.of(), List.of(), "rawOutput is irrelevant now");
 
-        List<PolicyViolation> violations = new RegexRequireRule(targetAppRoot)
+        List<PolicyViolation> violations = new RegexRequireRule(generatedRoot)
                 .evaluate(rule, node("impl"), new RunContext(Map.of(), List.of()), result);
 
         assertTrue(violations.isEmpty());

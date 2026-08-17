@@ -27,6 +27,9 @@ class TestAgentTest {
     @TempDir
     Path targetAppRoot;
 
+    @TempDir
+    Path generatedRoot;
+
     private static final class StubLlmClient implements LlmClient {
         private final String response;
         String lastSystem;
@@ -50,24 +53,24 @@ class TestAgentTest {
     }
 
     @Test
-    void execute_whenLlmReturnsWellFormedEnvelope_parsesIntoAgentResultAndWritesTestUnderTargetApp()
+    void execute_whenLlmReturnsWellFormedEnvelope_parsesIntoAgentResultAndWritesTestUnderGenerated()
             throws IOException {
-        Files.createDirectories(targetAppRoot.resolve("src/main/java"));
-        Files.writeString(targetAppRoot.resolve("src/main/java/UrlService.java"), "class UrlService {}");
+        Files.createDirectories(generatedRoot.resolve("src/main/java"));
+        Files.writeString(generatedRoot.resolve("src/main/java/UrlService.java"), "class UrlService {}");
         Artifact sourceArtifact =
-                new Artifact("implementation", "code", "target-app/src/main/java/UrlService.java", "hash");
+                new Artifact("implementation", "code", "generated/src/main/java/UrlService.java", "hash");
         RunContext ctx = new RunContext(Map.of("implementation", sourceArtifact), List.of());
 
         String json = """
                 {
-                  "artifacts": [{"path": "target-app/src/test/java/com/assessment/urlshortener/service/UrlServiceTest.java", \
+                  "artifacts": [{"path": "generated/src/test/java/com/assessment/urlshortener/service/UrlServiceTest.java", \
                 "kind": "test", "content": "class UrlServiceTest { void shorten_whenUrlIsValid_returnsCode() {} }"}],
                   "decisions": [{"question": "test framework", "choice": "JUnit 5 + Mockito", \
                 "rationale": "house convention", "derivedFrom": []}],
                   "ambiguities": []
                 }
                 """;
-        TestAgent agent = new TestAgent(new StubLlmClient(json), targetAppRoot);
+        TestAgent agent = new TestAgent(new StubLlmClient(json), targetAppRoot, generatedRoot);
         Node node = node("test", Set.of("implementation"));
 
         AgentResult result = agent.execute(node, ctx, 1, List.of());
@@ -75,14 +78,14 @@ class TestAgentTest {
         assertTrue(result.success());
         assertEquals(AgentType.TEST, agent.type());
         assertEquals(1, result.artifacts().size());
-        assertTrue(Files.exists(targetAppRoot.resolve(
+        assertTrue(Files.exists(generatedRoot.resolve(
                 "src/test/java/com/assessment/urlshortener/service/UrlServiceTest.java")));
     }
 
     @Test
     void execute_whenRetryingWithPriorViolations_includesThemInTheUserTurn() {
         StubLlmClient llm = new StubLlmClient("{\"artifacts\": [], \"decisions\": [], \"ambiguities\": []}");
-        TestAgent agent = new TestAgent(llm, targetAppRoot);
+        TestAgent agent = new TestAgent(llm, targetAppRoot, generatedRoot);
         Node node = node("test", Set.of());
         String violationMessage = "CONV-004: test methods must be named methodName_stateUnderTest_expectedBehavior";
 

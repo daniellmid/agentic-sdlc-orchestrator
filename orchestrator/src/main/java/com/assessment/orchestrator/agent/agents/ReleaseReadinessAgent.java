@@ -8,8 +8,8 @@ import java.nio.file.Path;
 /** DESIGN.md §5: everything in, README + risk register + release checklist out. Docs folded in here. */
 public final class ReleaseReadinessAgent extends AbstractLlmAgent {
 
-    public ReleaseReadinessAgent(LlmClient llmClient, Path targetAppRoot) {
-        super(llmClient, targetAppRoot);
+    public ReleaseReadinessAgent(LlmClient llmClient, Path targetAppRoot, Path generatedRoot) {
+        super(llmClient, targetAppRoot, generatedRoot, false);
     }
 
     @Override

@@ -19,17 +19,17 @@ import java.util.regex.Pattern;
  */
 public final class RegexDenyRule implements PolicyRuleEvaluator {
 
-    private final Path targetAppRoot;
+    private final Path generatedRoot;
 
-    public RegexDenyRule(Path targetAppRoot) {
-        this.targetAppRoot = targetAppRoot;
+    public RegexDenyRule(Path generatedRoot) {
+        this.generatedRoot = generatedRoot;
     }
 
     @Override
     public List<PolicyViolation> evaluate(PolicyRule rule, Node node, RunContext priorContext, AgentResult result) {
         Pattern pattern = Pattern.compile(rule.pattern());
         for (Artifact artifact : GlobScope.scopedArtifacts(rule.scope(), result.artifacts())) {
-            String content = ArtifactContent.read(targetAppRoot, artifact);
+            String content = ArtifactContent.read(generatedRoot, artifact);
             if (content != null && pattern.matcher(content).find()) {
                 return List.of(new PolicyViolation(rule.id(), rule.severity(),
                         rule.description() + " (denied pattern matched in " + artifact.path() + ")",

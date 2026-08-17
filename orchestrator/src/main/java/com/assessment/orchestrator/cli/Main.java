@@ -75,6 +75,7 @@ public final class Main {
 
     private static final Path RUNS_DIR = Path.of("runs");
     private static final Path TARGET_APP_ROOT = Path.of("target-app");
+    private static final Path GENERATED_ROOT = Path.of("generated");
     private static final Path CACHE_DIR = Path.of("cache");
 
     private Main() {
@@ -162,11 +163,13 @@ public final class Main {
 
                 Map<AgentType, Agent> agents = Map.of(
                         AgentType.REQUIREMENTS,
-                        new RequirementsAgent(llmClient, TARGET_APP_ROOT, scenario.requirement()),
-                        AgentType.ARCHITECTURE, new ArchitectureAgent(llmClient, TARGET_APP_ROOT),
-                        AgentType.IMPLEMENTATION, new ImplementationAgent(llmClient, TARGET_APP_ROOT),
-                        AgentType.TEST, new TestAgent(llmClient, TARGET_APP_ROOT),
-                        AgentType.RELEASE_READINESS, new ReleaseReadinessAgent(llmClient, TARGET_APP_ROOT));
+                        new RequirementsAgent(llmClient, TARGET_APP_ROOT, GENERATED_ROOT, scenario.requirement()),
+                        AgentType.ARCHITECTURE, new ArchitectureAgent(llmClient, TARGET_APP_ROOT, GENERATED_ROOT),
+                        AgentType.IMPLEMENTATION,
+                        new ImplementationAgent(llmClient, TARGET_APP_ROOT, GENERATED_ROOT),
+                        AgentType.TEST, new TestAgent(llmClient, TARGET_APP_ROOT, GENERATED_ROOT),
+                        AgentType.RELEASE_READINESS,
+                        new ReleaseReadinessAgent(llmClient, TARGET_APP_ROOT, GENERATED_ROOT));
 
                 Map<String, Gate> gates = Map.of(
                         EntryGate.RULE_ID, new EntryGate(),
@@ -174,7 +177,7 @@ public final class Main {
                         ApprovalGate.RULE_ID, new ApprovalGate());
                 GateRegistry gateRegistry = new GateRegistry(gates);
 
-                PolicyEngine policyEngine = PolicyEngine.loadFromClasspath(TARGET_APP_ROOT);
+                PolicyEngine policyEngine = PolicyEngine.loadFromClasspath(GENERATED_ROOT);
 
                 Executor executor = new Executor(
                         scenario.dag(), writer, reader, gateRegistry, agents, policyEngine, stopFlagPath);

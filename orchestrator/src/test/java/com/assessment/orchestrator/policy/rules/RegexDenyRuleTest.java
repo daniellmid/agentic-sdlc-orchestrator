@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class RegexDenyRuleTest {
 
     @TempDir
-    Path targetAppRoot;
+    Path generatedRoot;
 
     private static Node node(String id) {
         return new Node(id, AgentType.IMPLEMENTATION, Set.of(), List.of(), List.of(),
@@ -39,7 +39,7 @@ class RegexDenyRuleTest {
     }
 
     private void writeFile(String relativePath, String content) throws IOException {
-        Path resolved = targetAppRoot.resolve(relativePath);
+        Path resolved = generatedRoot.resolve(relativePath);
         Files.createDirectories(resolved.getParent());
         Files.writeString(resolved, content);
     }
@@ -49,10 +49,10 @@ class RegexDenyRuleTest {
         writeFile("src/Foo.java", "String password = \"hunter2\";\n");
         PolicyRule rule = denyRule("**/*.java", "password\\s*=\\s*\"[^\"]+\"");
         AgentResult result = new AgentResult(true,
-                List.of(new Artifact("impl", "code", "target-app/src/Foo.java", "hash")),
+                List.of(new Artifact("impl", "code", "generated/src/Foo.java", "hash")),
                 List.of(), List.of(), "rawOutput is irrelevant now");
 
-        List<PolicyViolation> violations = new RegexDenyRule(targetAppRoot)
+        List<PolicyViolation> violations = new RegexDenyRule(generatedRoot)
                 .evaluate(rule, node("impl"), new RunContext(Map.of(), List.of()), result);
 
         assertEquals(1, violations.size());
@@ -63,12 +63,12 @@ class RegexDenyRuleTest {
     @Test
     void evaluate_whenNoArtifactMatchesScope_returnsNoViolation() throws IOException {
         writeFile("src/Foo.java", "String password = \"hunter2\";\n");
-        PolicyRule rule = denyRule("**/target-app/**", "password\\s*=\\s*\"[^\"]+\"");
+        PolicyRule rule = denyRule("**/generated/**", "password\\s*=\\s*\"[^\"]+\"");
         AgentResult result = new AgentResult(true,
                 List.of(new Artifact("impl", "code", "orchestrator/src/Foo.java", "hash")),
                 List.of(), List.of(), "rawOutput is irrelevant now");
 
-        List<PolicyViolation> violations = new RegexDenyRule(targetAppRoot)
+        List<PolicyViolation> violations = new RegexDenyRule(generatedRoot)
                 .evaluate(rule, node("impl"), new RunContext(Map.of(), List.of()), result);
 
         assertTrue(violations.isEmpty());

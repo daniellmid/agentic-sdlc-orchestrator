@@ -22,10 +22,10 @@ import java.util.regex.Pattern;
  */
 public final class RegexRequireAllRule implements PolicyRuleEvaluator {
 
-    private final Path targetAppRoot;
+    private final Path generatedRoot;
 
-    public RegexRequireAllRule(Path targetAppRoot) {
-        this.targetAppRoot = targetAppRoot;
+    public RegexRequireAllRule(Path generatedRoot) {
+        this.generatedRoot = generatedRoot;
     }
 
     @Override
@@ -37,7 +37,7 @@ public final class RegexRequireAllRule implements PolicyRuleEvaluator {
         Pattern pattern = Pattern.compile(rule.pattern());
         List<PolicyViolation> violations = new ArrayList<>();
         for (Artifact artifact : scoped) {
-            String content = ArtifactContent.read(targetAppRoot, artifact);
+            String content = ArtifactContent.read(generatedRoot, artifact);
             boolean matches = content != null && pattern.matcher(content).find();
             if (!matches) {
                 violations.add(new PolicyViolation(rule.id(), rule.severity(),

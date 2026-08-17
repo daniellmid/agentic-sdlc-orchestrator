@@ -8,8 +8,8 @@ import java.nio.file.Path;
 /** DESIGN.md §5: normalized spec in, component design + OpenAPI spec + ADRs out. */
 public final class ArchitectureAgent extends AbstractLlmAgent {
 
-    public ArchitectureAgent(LlmClient llmClient, Path targetAppRoot) {
-        super(llmClient, targetAppRoot);
+    public ArchitectureAgent(LlmClient llmClient, Path targetAppRoot, Path generatedRoot) {
+        super(llmClient, targetAppRoot, generatedRoot, false);
     }
 
     @Override

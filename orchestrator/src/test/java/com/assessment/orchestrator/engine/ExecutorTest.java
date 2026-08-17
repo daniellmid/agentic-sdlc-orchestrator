@@ -368,17 +368,17 @@ class ExecutorTest {
 
     @Test
     void run_whenAgentOutputContainsHardcodedCredential_failsNodeViaPolicyBlock() throws IOException {
-        Path targetAppRoot = tempDir.resolve("target-app");
-        Path artifactFile = targetAppRoot.resolve("src/main/java/Foo.java");
+        Path generatedRoot = tempDir.resolve("generated");
+        Path artifactFile = generatedRoot.resolve("src/main/java/Foo.java");
         Files.createDirectories(artifactFile.getParent());
         Files.writeString(artifactFile, "String password = \"hunter2\";\n");
         PolicyEngine policyEngine = PolicyEngine.loadFromYaml(
-                Path.of("src", "main", "resources", "policies.yaml"), targetAppRoot);
+                Path.of("src", "main", "resources", "policies.yaml"), generatedRoot);
         AtomicInteger calls = new AtomicInteger();
         Agent agent = agent((node, ctx) -> {
             calls.incrementAndGet();
             return new AgentResult(true,
-                    List.of(new Artifact("a", "code", "target-app/src/main/java/Foo.java", "hash")),
+                    List.of(new Artifact("a", "code", "generated/src/main/java/Foo.java", "hash")),
                     List.of(), List.of(), "rawOutput is irrelevant now");
         });
         Dag dag = new Dag("s", Map.of("a", node("a", Set.of(), List.of(), List.of(), 1)));
@@ -391,6 +391,32 @@ class ExecutorTest {
         List<AuditEvent> events = new JournalReader(tempDir.resolve("run.jsonl")).readAll();
         assertTrue(events.stream().anyMatch(e -> e.type() == EventType.POLICY_VIOLATION
                 && e.detail() != null && e.detail().contains("SEC-001")));
+    }
+
+    @Test
+    void run_whenAgentArtifactPathIsOutsideGenerated_failsNodeViaPolicyBlock() throws IOException {
+        Path generatedRoot = tempDir.resolve("generated");
+        PolicyEngine policyEngine = PolicyEngine.loadFromYaml(
+                Path.of("src", "main", "resources", "policies.yaml"), generatedRoot);
+        AtomicInteger calls = new AtomicInteger();
+        Agent agent = agent((node, ctx) -> {
+            calls.incrementAndGet();
+            // Reproduces the incident: an agent writing straight into the real,
+            // compiled target-app/ tree instead of the generated/ run-artifact directory.
+            return new AgentResult(true,
+                    List.of(new Artifact("a", "code", "target-app/src/main/java/Rogue.java", "hash")),
+                    List.of(), List.of(), "rawOutput is irrelevant now");
+        });
+        Dag dag = new Dag("s", Map.of("a", node("a", Set.of(), List.of(), List.of(), 1)));
+
+        WorkflowRun run = runWithFreshJournal(dag, Map.of(AgentType.IMPLEMENTATION, agent), Map.of(), policyEngine);
+
+        assertEquals(1, calls.get());
+        assertEquals(NodeStatus.FAILED, run.executions().get("a").status());
+
+        List<AuditEvent> events = new JournalReader(tempDir.resolve("run.jsonl")).readAll();
+        assertTrue(events.stream().anyMatch(e -> e.type() == EventType.POLICY_VIOLATION
+                && e.detail() != null && e.detail().contains("CHG-002")));
     }
 
     @Test

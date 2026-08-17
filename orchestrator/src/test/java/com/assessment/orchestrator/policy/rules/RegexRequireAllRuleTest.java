@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class RegexRequireAllRuleTest {
 
     @TempDir
-    Path targetAppRoot;
+    Path generatedRoot;
 
     private static Node node(String id) {
         return new Node(id, AgentType.TEST, Set.of(), List.of(), List.of(),
@@ -47,7 +47,7 @@ class RegexRequireAllRuleTest {
     }
 
     private void writeFile(String relativePath, String content) throws IOException {
-        Path resolved = targetAppRoot.resolve(relativePath);
+        Path resolved = generatedRoot.resolve(relativePath);
         Files.createDirectories(resolved.getParent());
         Files.writeString(resolved, content);
     }
@@ -57,11 +57,11 @@ class RegexRequireAllRuleTest {
         writeFile("test/FooTest.java", "void shorten_whenValid_returnsCode() {}\n");
         writeFile("test/BarTest.java", "void testSomething() {}\n");
         AgentResult result = new AgentResult(true,
-                List.of(new Artifact("test", "code", "target-app/test/FooTest.java", "h1"),
-                        new Artifact("test", "code", "target-app/test/BarTest.java", "h2")),
+                List.of(new Artifact("test", "code", "generated/test/FooTest.java", "h1"),
+                        new Artifact("test", "code", "generated/test/BarTest.java", "h2")),
                 List.of(), List.of(), "rawOutput is irrelevant now");
 
-        List<PolicyViolation> violations = new RegexRequireAllRule(targetAppRoot)
+        List<PolicyViolation> violations = new RegexRequireAllRule(generatedRoot)
                 .evaluate(rule(), node("test"), new RunContext(Map.of(), List.of()), result);
 
         assertEquals(1, violations.size());
@@ -72,10 +72,10 @@ class RegexRequireAllRuleTest {
     void evaluate_whenMatchesCoverEveryScopedArtifact_returnsNoViolation() throws IOException {
         writeFile("test/FooTest.java", "void shorten_whenValid_returnsCode() {}\n");
         AgentResult result = new AgentResult(true,
-                List.of(new Artifact("test", "code", "target-app/test/FooTest.java", "h1")),
+                List.of(new Artifact("test", "code", "generated/test/FooTest.java", "h1")),
                 List.of(), List.of(), "rawOutput is irrelevant now");
 
-        List<PolicyViolation> violations = new RegexRequireAllRule(targetAppRoot)
+        List<PolicyViolation> violations = new RegexRequireAllRule(generatedRoot)
                 .evaluate(rule(), node("test"), new RunContext(Map.of(), List.of()), result);
 
         assertTrue(violations.isEmpty());
@@ -99,11 +99,11 @@ class RegexRequireAllRuleTest {
         writeFile("src/test/java/com/assessment/urlshortener/service/UrlShortenerServiceTest.java", javaSource);
         AgentResult result = new AgentResult(true,
                 List.of(new Artifact("test", "code",
-                        "target-app/src/test/java/com/assessment/urlshortener/service/UrlShortenerServiceTest.java",
+                        "generated/src/test/java/com/assessment/urlshortener/service/UrlShortenerServiceTest.java",
                         "h1")),
                 List.of(), List.of(), "{\\\"artifacts\\\":[]}");
 
-        List<PolicyViolation> violations = new RegexRequireAllRule(targetAppRoot)
+        List<PolicyViolation> violations = new RegexRequireAllRule(generatedRoot)
                 .evaluate(conv004Rule(), node("test"), new RunContext(Map.of(), List.of()), result);
 
         assertTrue(violations.isEmpty());
@@ -126,12 +126,12 @@ class RegexRequireAllRuleTest {
                 """;
         String relativePath = "src/test/java/com/assessment/urlshortener/service/UrlShortenerServiceTest.java";
         writeFile(relativePath, javaSource);
-        String artifactPath = "target-app/" + relativePath;
+        String artifactPath = "generated/" + relativePath;
         AgentResult result = new AgentResult(true,
                 List.of(new Artifact("test", "code", artifactPath, "h1")),
                 List.of(), List.of(), "{\\\"artifacts\\\":[]}");
 
-        List<PolicyViolation> violations = new RegexRequireAllRule(targetAppRoot)
+        List<PolicyViolation> violations = new RegexRequireAllRule(generatedRoot)
                 .evaluate(conv004Rule(), node("test"), new RunContext(Map.of(), List.of()), result);
 
         assertEquals(1, violations.size());
