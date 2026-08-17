@@ -55,7 +55,7 @@ class RequirementsAgentTest {
     private static String minimalEnvelope() {
         return """
                 {
-                  "artifacts": [{"path": "target-app/docs/requirements.md", "kind": "spec", "content": "notes"}],
+                  "artifacts": [{"path": "generated/docs/requirements.md", "kind": "spec", "content": "notes"}],
                   "decisions": [{"question": "q", "choice": "c", "rationale": "r", "derivedFrom": []}],
                   "ambiguities": []
                 }
@@ -66,7 +66,7 @@ class RequirementsAgentTest {
     void execute_whenLlmReturnsWellFormedEnvelope_parsesIntoAgentResult() throws Exception {
         String json = """
                 {
-                  "artifacts": [{"path": "target-app/docs/requirements.md", "kind": "spec", "content": "# Spec\\nShorten URLs."}],
+                  "artifacts": [{"path": "generated/docs/requirements.md", "kind": "spec", "content": "# Spec\\nShorten URLs."}],
                   "decisions": [{"question": "scope", "choice": "shorten+redirect+stats", "rationale": "matches brief", "derivedFrom": []}],
                   "ambiguities": []
                 }
@@ -75,13 +75,13 @@ class RequirementsAgentTest {
         RequirementsAgent agent = new RequirementsAgent(llm, targetAppRoot, generatedRoot,"Build a URL shortener");
         Node node = node("requirements");
 
-        AgentResult result = agent.execute(node, new RunContext(Map.of(), List.of()), 1, List.of());
+        AgentResult result = agent.execute(node, new RunContext(Map.of(), List.of()), 1, List.of(), "run-1");
 
         assertTrue(result.success());
         assertEquals(AgentType.REQUIREMENTS, agent.type());
         assertEquals(1, result.artifacts().size());
-        assertEquals("target-app/docs/requirements.md", result.artifacts().get(0).path());
-        assertTrue(Files.exists(targetAppRoot.resolve("docs/requirements.md")));
+        assertEquals("generated/run-1/docs/requirements.md", result.artifacts().get(0).path());
+        assertTrue(Files.exists(generatedRoot.resolve("run-1/docs/requirements.md")));
         assertEquals(1, result.decisions().size());
         assertEquals("requirements-decision-0", result.decisions().get(0).decisionId());
         assertEquals("matches brief", result.decisions().get(0).rationale());
@@ -94,7 +94,7 @@ class RequirementsAgentTest {
         Node node = node("requirements");
         RunContext ctx = new RunContext(Map.of(), List.of());
 
-        assertThrows(OrchestrationException.class, () -> agent.execute(node, ctx, 1, List.of()));
+        assertThrows(OrchestrationException.class, () -> agent.execute(node, ctx, 1, List.of(), "run-1"));
     }
 
     @Test
@@ -104,7 +104,7 @@ class RequirementsAgentTest {
         RequirementsAgent agent = new RequirementsAgent(llm, targetAppRoot, generatedRoot,maliciousRequirement);
         Node node = node("requirements");
 
-        agent.execute(node, new RunContext(Map.of(), List.of()), 1, List.of());
+        agent.execute(node, new RunContext(Map.of(), List.of()), 1, List.of(), "run-1");
 
         assertFalse(llm.lastSystem.contains(maliciousRequirement));
         assertTrue(llm.lastUser.contains(maliciousRequirement));
@@ -115,7 +115,7 @@ class RequirementsAgentTest {
     void execute_whenRequirementIsVague_surfacesAmbiguities() {
         String json = """
                 {
-                  "artifacts": [{"path": "target-app/docs/requirements.md", "kind": "spec", "content": "notes"}],
+                  "artifacts": [{"path": "generated/docs/requirements.md", "kind": "spec", "content": "notes"}],
                   "decisions": [{"question": "q", "choice": "c", "rationale": "r", "derivedFrom": []}],
                   "ambiguities": ["What does 'faster' mean?", "No target latency given"]
                 }
@@ -124,7 +124,7 @@ class RequirementsAgentTest {
         RequirementsAgent agent = new RequirementsAgent(llm, targetAppRoot, generatedRoot,"Make the shortener faster");
         Node node = node("requirements");
 
-        AgentResult result = agent.execute(node, new RunContext(Map.of(), List.of()), 1, List.of());
+        AgentResult result = agent.execute(node, new RunContext(Map.of(), List.of()), 1, List.of(), "run-1");
 
         assertEquals(2, result.ambiguities().size());
         assertTrue(result.ambiguities().contains("What does 'faster' mean?"));

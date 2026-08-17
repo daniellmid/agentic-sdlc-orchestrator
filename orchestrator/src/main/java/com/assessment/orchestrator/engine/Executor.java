@@ -205,7 +205,7 @@ public final class Executor {
 
             AgentResult result;
             try {
-                result = agent.execute(node, context, attempt, priorViolationMessages);
+                result = agent.execute(node, context, attempt, priorViolationMessages, runId);
             } catch (OrchestrationException e) {
                 priorViolationMessages = List.of();
                 writer.append(runId, node.id(), EventType.NODE_FAILED, attempt, Actor.AGENT, e.getMessage(), null);

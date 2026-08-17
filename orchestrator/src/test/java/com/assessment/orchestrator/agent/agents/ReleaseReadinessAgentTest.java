@@ -48,17 +48,17 @@ class ReleaseReadinessAgentTest {
     }
 
     @Test
-    void execute_whenLlmReturnsWellFormedEnvelope_parsesIntoAgentResultAndWritesReadmeUnderTargetApp()
+    void execute_whenLlmReturnsWellFormedEnvelope_parsesIntoAgentResultAndWritesReadmeUnderGenerated()
             throws IOException {
-        Files.createDirectories(generatedRoot.resolve("src/main/java"));
-        Files.writeString(generatedRoot.resolve("src/main/java/UrlService.java"), "class UrlService {}");
+        Files.createDirectories(generatedRoot.resolve("run-1/src/main/java"));
+        Files.writeString(generatedRoot.resolve("run-1/src/main/java/UrlService.java"), "class UrlService {}");
         Artifact sourceArtifact =
-                new Artifact("implementation", "code", "generated/src/main/java/UrlService.java", "hash");
+                new Artifact("implementation", "code", "generated/run-1/src/main/java/UrlService.java", "hash");
         RunContext ctx = new RunContext(Map.of("implementation", sourceArtifact), List.of());
 
         String json = """
                 {
-                  "artifacts": [{"path": "target-app/README.md", "kind": "docs", "content": "# URL Shortener"}],
+                  "artifacts": [{"path": "generated/README.md", "kind": "docs", "content": "# URL Shortener"}],
                   "decisions": [{"question": "release blockers", "choice": "none outstanding", \
                 "rationale": "all gates passed", "derivedFrom": []}],
                   "ambiguities": []
@@ -68,11 +68,12 @@ class ReleaseReadinessAgentTest {
                 new ReleaseReadinessAgent(new StubLlmClient(json), targetAppRoot, generatedRoot);
         Node node = node("release-readiness", Set.of("implementation"));
 
-        AgentResult result = agent.execute(node, ctx, 1, List.of());
+        AgentResult result = agent.execute(node, ctx, 1, List.of(), "run-1");
 
         assertTrue(result.success());
         assertEquals(AgentType.RELEASE_READINESS, agent.type());
         assertEquals(1, result.artifacts().size());
-        assertTrue(Files.exists(targetAppRoot.resolve("README.md")));
+        assertEquals("generated/run-1/README.md", result.artifacts().get(0).path());
+        assertTrue(Files.exists(generatedRoot.resolve("run-1/README.md")));
     }
 }

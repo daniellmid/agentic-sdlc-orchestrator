@@ -31,21 +31,20 @@ import java.util.List;
  * content, resolved through {@code node.dependsOn()} against
  * {@code RunContext.artifacts()}.
  *
- * <p>Artifact paths in the JSON envelope are expected as full repo-relative
- * paths, matching what policy rules like CHG-002 check. Two roots exist:
- * {@code target-app/} for documentation-only artifacts (Requirements,
- * Architecture, ReleaseReadiness) and {@code generated/} for compiled
- * source (Implementation, Test) — {@code generated/} is a run artifact
- * directory, never wired into the Gradle build, so an incomplete or
- * inconsistent generation can never break {@code target-app/}'s real
- * compile. Each concrete agent declares which root it writes to via
- * {@code writesToGenerated}; reads resolve either prefix generically, since
- * an agent may depend on artifacts from either kind of upstream node (e.g.
- * ReleaseReadiness reads Implementation's {@code generated/} source but
- * writes its own README under {@code target-app/}). Resolution strips the
- * matching prefix and resolves the remainder against the corresponding
- * root, with a containment check against path traversal, since the content
- * being written originates from an LLM response.
+ * <p>Every agent writes exclusively under {@code generated/<runId>/} —
+ * {@code generated/} is a run-artifact directory, never wired into the
+ * Gradle build, so an incomplete or inconsistent generation can never break
+ * {@code target-app/}'s real compile, and scoping by {@code runId} means two
+ * runs of the same scenario never collide or overwrite each other. Reads
+ * still resolve {@code target-app/} paths — agents read the hand-written
+ * baseline there for brownfield reasoning — as well as {@code generated/}
+ * paths for upstream artifacts produced earlier in the same run.
+ * {@code writeArtifact} normalizes whatever prefix the model used (the full
+ * {@code generated/<runId>/}, a bare {@code generated/}, or none) to the
+ * canonical {@code generated/<runId>/} form and physically writes there
+ * regardless — the model is told the right prefix via the JSON contract,
+ * but containment does not depend on it complying, with a check against
+ * path traversal since the content originates from an LLM response.
  */
 abstract class AbstractLlmAgent implements Agent {
 
@@ -80,27 +79,22 @@ abstract class AbstractLlmAgent implements Agent {
     private final LlmClient llmClient;
     private final Path targetAppRoot;
     private final Path generatedRoot;
-    private final String outputPrefix;
-    private final Path outputRoot;
     private final ObjectMapper mapper = new ObjectMapper();
 
     /**
-     * @param writesToGenerated true for Implementation/Test, whose artifacts are
-     *                          compiled source and must land in {@code generated/},
-     *                          never in the real {@code target-app/} build tree;
-     *                          false for Requirements/Architecture/ReleaseReadiness,
-     *                          whose documentation artifacts stay under {@code target-app/}.
+     * @param targetAppRoot the real {@code target-app/} directory — read-only
+     *                      here, for resolving hand-written baseline reads.
+     * @param generatedRoot the {@code generated/} parent directory. Every
+     *                      write lands under {@code generatedRoot.resolve(runId)},
+     *                      {@code runId} supplied per call to {@link #execute}.
      */
-    protected AbstractLlmAgent(LlmClient llmClient, Path targetAppRoot, Path generatedRoot,
-                                boolean writesToGenerated) {
+    protected AbstractLlmAgent(LlmClient llmClient, Path targetAppRoot, Path generatedRoot) {
         this.llmClient = llmClient;
         this.targetAppRoot = targetAppRoot;
         this.generatedRoot = generatedRoot;
-        this.outputPrefix = writesToGenerated ? GENERATED_PREFIX : TARGET_APP_PREFIX;
-        this.outputRoot = writesToGenerated ? generatedRoot : targetAppRoot;
     }
 
-    /** Role description only — {@link #JSON_CONTRACT} is appended automatically. */
+    /** Role description only — {@link #JSON_CONTRACT_TEMPLATE} is appended automatically. */
     protected abstract String rolePrompt();
 
     /**
@@ -130,8 +124,11 @@ abstract class AbstractLlmAgent implements Agent {
     }
 
     @Override
-    public final AgentResult execute(Node node, RunContext ctx, int attempt, List<String> priorViolationMessages) {
-        String system = rolePrompt() + "\n\n" + TARGET_STACK + "\n\n" + OUTPUT_DISCIPLINE + "\n\n" + jsonContract();
+    public final AgentResult execute(Node node, RunContext ctx, int attempt, List<String> priorViolationMessages,
+                                      String runId) {
+        String runPrefix = GENERATED_PREFIX + runId + "/";
+        String system = rolePrompt() + "\n\n" + TARGET_STACK + "\n\n" + OUTPUT_DISCIPLINE + "\n\n"
+                + jsonContract(runPrefix);
         String input = inputText(node, ctx);
         if (!priorViolationMessages.isEmpty()) {
             input += "\n\n" + correctionBlock(priorViolationMessages);
@@ -140,11 +137,11 @@ abstract class AbstractLlmAgent implements Agent {
         // A retry (attempt > 1) bypasses the cache — replaying a previously-failed
         // response would make the retry unwinnable.
         String rawOutput = llmClient.complete(system, user, attempt > 1);
-        return parseEnvelope(node, rawOutput);
+        return parseEnvelope(node, rawOutput, runId);
     }
 
-    private String jsonContract() {
-        return JSON_CONTRACT_TEMPLATE.formatted(outputPrefix);
+    private static String jsonContract(String runPrefix) {
+        return JSON_CONTRACT_TEMPLATE.formatted(runPrefix);
     }
 
     private static String correctionBlock(List<String> priorViolationMessages) {
@@ -156,7 +153,7 @@ abstract class AbstractLlmAgent implements Agent {
         return block.toString();
     }
 
-    private AgentResult parseEnvelope(Node node, String rawOutput) {
+    private AgentResult parseEnvelope(Node node, String rawOutput, String runId) {
         JsonNode root;
         try {
             root = mapper.readTree(stripMarkdownFences(rawOutput));
@@ -167,7 +164,7 @@ abstract class AbstractLlmAgent implements Agent {
 
         List<Artifact> artifacts = new ArrayList<>();
         for (JsonNode artifactNode : root.path("artifacts")) {
-            artifacts.add(writeArtifact(node, artifactNode));
+            artifacts.add(writeArtifact(node, artifactNode, runId));
         }
 
         List<Decision> decisions = new ArrayList<>();
@@ -195,15 +192,25 @@ abstract class AbstractLlmAgent implements Agent {
         return new AgentResult(true, artifacts, decisions, ambiguities, rawOutput);
     }
 
-    private Artifact writeArtifact(Node node, JsonNode artifactNode) {
+    private Artifact writeArtifact(Node node, JsonNode artifactNode, String runId) {
         String path = artifactNode.path("path").asText();
         String kind = artifactNode.path("kind").asText();
         String content = artifactNode.path("content").asText();
 
-        String relative = path.startsWith(outputPrefix) ? path.substring(outputPrefix.length()) : path;
-        Path resolved = outputRoot.resolve(relative).normalize();
-        if (!resolved.startsWith(outputRoot.normalize())) {
-            throw new OrchestrationException("Artifact path escapes " + outputPrefix + ": " + path);
+        String runPrefix = GENERATED_PREFIX + runId + "/";
+        String relative;
+        if (path.startsWith(runPrefix)) {
+            relative = path.substring(runPrefix.length());
+        } else if (path.startsWith(GENERATED_PREFIX)) {
+            relative = path.substring(GENERATED_PREFIX.length());
+        } else {
+            relative = path;
+        }
+
+        Path runRoot = generatedRoot.resolve(runId);
+        Path resolved = runRoot.resolve(relative).normalize();
+        if (!resolved.startsWith(runRoot.normalize())) {
+            throw new OrchestrationException("Artifact path escapes " + runPrefix + ": " + path);
         }
         try {
             Files.createDirectories(resolved.getParent());
@@ -212,7 +219,7 @@ abstract class AbstractLlmAgent implements Agent {
             throw new OrchestrationException("Failed to write artifact " + path, e);
         }
 
-        return new Artifact(node.id(), kind, path, sha256Hex(content));
+        return new Artifact(node.id(), kind, runPrefix + relative, sha256Hex(content));
     }
 
     private String readArtifact(Artifact artifact) {

@@ -55,10 +55,10 @@ class TestAgentTest {
     @Test
     void execute_whenLlmReturnsWellFormedEnvelope_parsesIntoAgentResultAndWritesTestUnderGenerated()
             throws IOException {
-        Files.createDirectories(generatedRoot.resolve("src/main/java"));
-        Files.writeString(generatedRoot.resolve("src/main/java/UrlService.java"), "class UrlService {}");
+        Files.createDirectories(generatedRoot.resolve("run-1/src/main/java"));
+        Files.writeString(generatedRoot.resolve("run-1/src/main/java/UrlService.java"), "class UrlService {}");
         Artifact sourceArtifact =
-                new Artifact("implementation", "code", "generated/src/main/java/UrlService.java", "hash");
+                new Artifact("implementation", "code", "generated/run-1/src/main/java/UrlService.java", "hash");
         RunContext ctx = new RunContext(Map.of("implementation", sourceArtifact), List.of());
 
         String json = """
@@ -73,13 +73,13 @@ class TestAgentTest {
         TestAgent agent = new TestAgent(new StubLlmClient(json), targetAppRoot, generatedRoot);
         Node node = node("test", Set.of("implementation"));
 
-        AgentResult result = agent.execute(node, ctx, 1, List.of());
+        AgentResult result = agent.execute(node, ctx, 1, List.of(), "run-1");
 
         assertTrue(result.success());
         assertEquals(AgentType.TEST, agent.type());
         assertEquals(1, result.artifacts().size());
         assertTrue(Files.exists(generatedRoot.resolve(
-                "src/test/java/com/assessment/urlshortener/service/UrlServiceTest.java")));
+                "run-1/src/test/java/com/assessment/urlshortener/service/UrlServiceTest.java")));
     }
 
     @Test
@@ -89,7 +89,7 @@ class TestAgentTest {
         Node node = node("test", Set.of());
         String violationMessage = "CONV-004: test methods must be named methodName_stateUnderTest_expectedBehavior";
 
-        agent.execute(node, new RunContext(Map.of(), List.of()), 2, List.of(violationMessage));
+        agent.execute(node, new RunContext(Map.of(), List.of()), 2, List.of(violationMessage), "run-1");
 
         assertFalse(llm.lastSystem.contains(violationMessage));
         assertTrue(llm.lastUser.contains(violationMessage));

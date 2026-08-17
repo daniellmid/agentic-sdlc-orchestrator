@@ -78,7 +78,7 @@ rules:
       directory, never wired into the Gradle build, so an incomplete or
       inconsistent generation can never break target-app/'s real compile.
       The orchestrator does not modify itself.
-    appliesTo: [IMPLEMENTATION, TEST]
+    appliesTo: [REQUIREMENTS, ARCHITECTURE, IMPLEMENTATION, TEST, RELEASE_READINESS]
     scope: "**"
     type: PATH_DENY
     pattern: "^(?!generated/).*"

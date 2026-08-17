@@ -67,13 +67,44 @@ class ImplementationAgentTest {
         ImplementationAgent agent = new ImplementationAgent(new StubLlmClient(json), targetAppRoot, generatedRoot);
         Node node = node("implementation", Set.of("architecture"));
 
-        AgentResult result = agent.execute(node, ctx, 1, List.of());
+        AgentResult result = agent.execute(node, ctx, 1, List.of(), "run-1");
 
         assertTrue(result.success());
         assertEquals(AgentType.IMPLEMENTATION, agent.type());
         assertEquals(1, result.artifacts().size());
-        assertTrue(result.artifacts().get(0).path().startsWith("generated/"));
-        assertTrue(Files.exists(
-                generatedRoot.resolve("src/main/java/com/assessment/urlshortener/service/UrlService.java")));
+        assertEquals("generated/run-1/src/main/java/com/assessment/urlshortener/service/UrlService.java",
+                result.artifacts().get(0).path());
+        assertTrue(Files.exists(generatedRoot.resolve(
+                "run-1/src/main/java/com/assessment/urlshortener/service/UrlService.java")));
+    }
+
+    @Test
+    void execute_whenTwoRunsUseTheSameScenario_writeToDifferentDirectoriesWithoutColliding() throws IOException {
+        Files.createDirectories(targetAppRoot.resolve("openapi"));
+        Files.writeString(targetAppRoot.resolve("openapi/spec.yaml"), "openapi: 3.0.0");
+        Artifact designArtifact = new Artifact("architecture", "openapi", "target-app/openapi/spec.yaml", "hash");
+        RunContext ctx = new RunContext(Map.of("architecture", designArtifact), List.of());
+        String json = """
+                {
+                  "artifacts": [{"path": "generated/src/main/java/UrlService.java", \
+                "kind": "code", "content": "class UrlService {}"}],
+                  "decisions": [{"question": "short code strategy", "choice": "SecureRandom Base62", \
+                "rationale": "avoids enumeration", "derivedFrom": []}],
+                  "ambiguities": []
+                }
+                """;
+        Node node = node("implementation", Set.of("architecture"));
+
+        ImplementationAgent firstRunAgent =
+                new ImplementationAgent(new StubLlmClient(json), targetAppRoot, generatedRoot);
+        AgentResult firstResult = firstRunAgent.execute(node, ctx, 1, List.of(), "run-a");
+        ImplementationAgent secondRunAgent =
+                new ImplementationAgent(new StubLlmClient(json), targetAppRoot, generatedRoot);
+        AgentResult secondResult = secondRunAgent.execute(node, ctx, 1, List.of(), "run-b");
+
+        assertEquals("generated/run-a/src/main/java/UrlService.java", firstResult.artifacts().get(0).path());
+        assertEquals("generated/run-b/src/main/java/UrlService.java", secondResult.artifacts().get(0).path());
+        assertTrue(Files.exists(generatedRoot.resolve("run-a/src/main/java/UrlService.java")));
+        assertTrue(Files.exists(generatedRoot.resolve("run-b/src/main/java/UrlService.java")));
     }
 }

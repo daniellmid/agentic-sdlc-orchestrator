@@ -25,6 +25,13 @@ public interface Agent {
      *                                Lets a retry correct the specific
      *                                thing it was rejected for, rather than
      *                                repeating the same mistake.
+     * @param runId                  the current run's id, exactly as the
+     *                                {@code Executor} that is driving this
+     *                                call already has it — never reconstructed
+     *                                or inferred. Implementations that write
+     *                                artifacts scope their output beneath it
+     *                                (e.g. {@code generated/<runId>/}) so two
+     *                                runs of the same scenario never collide.
      */
-    AgentResult execute(Node node, RunContext ctx, int attempt, List<String> priorViolationMessages);
+    AgentResult execute(Node node, RunContext ctx, int attempt, List<String> priorViolationMessages, String runId);
 }

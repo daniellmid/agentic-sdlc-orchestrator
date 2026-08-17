@@ -17,7 +17,7 @@ public final class RequirementsAgent extends AbstractLlmAgent {
     private final String rawRequirementText;
 
     public RequirementsAgent(LlmClient llmClient, Path targetAppRoot, Path generatedRoot, String rawRequirementText) {
-        super(llmClient, targetAppRoot, generatedRoot, false);
+        super(llmClient, targetAppRoot, generatedRoot);
         this.rawRequirementText = rawRequirementText;
     }
 

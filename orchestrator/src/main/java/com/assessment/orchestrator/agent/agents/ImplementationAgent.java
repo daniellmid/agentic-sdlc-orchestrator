@@ -9,7 +9,7 @@ import java.nio.file.Path;
 public final class ImplementationAgent extends AbstractLlmAgent {
 
     public ImplementationAgent(LlmClient llmClient, Path targetAppRoot, Path generatedRoot) {
-        super(llmClient, targetAppRoot, generatedRoot, true);
+        super(llmClient, targetAppRoot, generatedRoot);
     }
 
     @Override

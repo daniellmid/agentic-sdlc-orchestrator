@@ -177,7 +177,11 @@ public final class Main {
                         ApprovalGate.RULE_ID, new ApprovalGate());
                 GateRegistry gateRegistry = new GateRegistry(gates);
 
-                PolicyEngine policyEngine = PolicyEngine.loadFromClasspath(GENERATED_ROOT);
+                // Run-scoped, not the flat generated/ root: every artifact this run's
+                // agents produce is written under generated/<runId>/, so content rules
+                // (REGEX_DENY/REQUIRE/REQUIRE_ALL) must resolve against that same
+                // subdirectory or they'd read nothing — see ArtifactContent.
+                PolicyEngine policyEngine = PolicyEngine.loadFromClasspath(GENERATED_ROOT.resolve(runId));
 
                 Executor executor = new Executor(
                         scenario.dag(), writer, reader, gateRegistry, agents, policyEngine, stopFlagPath);

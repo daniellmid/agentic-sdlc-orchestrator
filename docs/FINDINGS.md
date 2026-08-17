@@ -208,6 +208,226 @@ closed by automation — which is the assessment's own stated principle.
 
 ---
 
+## G. Defects found during implementation and live execution
+
+Every item below is a defect in the system's own design or configuration, caught
+before submission. They are recorded because §4.6 asks for failure scenarios and
+§4.8 for limitations — and because the *pattern* across them turned out to be the
+most transferable finding of the build.
+
+### G-1 — Circular dependency: `Node` held `Gate` objects · RESOLVED
+`Node` was defined with `List<Gate> entryGates`, creating an import cycle
+(`graph` → `gate` → `state` → `graph`) and making `Node` impossible to
+deserialize from scenario YAML without a custom deserializer.
+
+**Correction:** `Node` holds `List<String> entryGateIds`; a `GateRegistry` in
+`engine/` resolves ids to implementations at execution time.
+
+**Rationale:** `Node` is graph *structure*, loaded from configuration. `Gate` is
+*behavior*. The same separation already used for policy rules — declaration is
+data, implementation is code, a registry binds them.
+
+### G-2 — Domain state types had no assigned package · RESOLVED
+`WorkflowRun`, `RunContext`, `Decision` and related types had no home, and the
+implied placement would have forced `journal/` to depend on `engine/`, inverting
+the intended layering.
+
+**Correction:** a `state/` package, with a strictly one-way dependency order:
+
+```
+graph/ → nothing        state/ → graph/         journal/ → state/, graph/
+gate/  → state/, graph/ policy/ → state/        agent/ → state/, graph/, llm/
+engine/ → all above     cli/ → engine/
+```
+
+**Talking point:** the orchestrator's own package graph is acyclic and enforced,
+mirroring the acyclic task graph it executes.
+
+### G-3 — `StateFolder` did not reconstruct full state · RESOLVED
+The initial implementation left `scenarioId` and `RunContext` unpopulated,
+because `AuditEvent` carried no payload. This silently broke the project's
+central architectural claim: that state is fully derived from the journal.
+
+**Consequence had it shipped:** decision lineage would not be auditable, rollback
+would restore an incomplete run, and `replay --to-seq N` would have been hollow.
+
+**Correction:** `AuditEvent.detail` carries JSON payloads — `RUN_STARTED` the
+scenario id, `DECISION_RECORDED` the full `Decision` including `derivedFrom`,
+`NODE_PASSED` the `Artifact`. `Dag` is deliberately *not* journal-derived; it is
+loaded from scenario YAML keyed by the recovered `scenarioId`, and that boundary
+is stated in the Javadoc rather than left implicit.
+
+**Talking point:** an architectural claim that is 90% true is a claim that fails
+under audit.
+
+### G-4 — Policy engine declared but never invoked · RESOLVED
+The `Executor` decided node pass/fail from exit gates alone and never called
+`PolicyEngine.evaluate()`. Twenty rules existed in configuration with nothing
+reading them at execution time.
+
+**Correction:** policy evaluation wired into the executor loop after each agent
+completes. `BLOCK` fails the node and triggers retry; `REQUIRE_APPROVAL` parks
+the run; `WARN` journals and continues. Every violation emits `POLICY_VIOLATION`
+carrying the `ruleId`.
+
+### G-5 — Rollback terminal status contradicted the executor spec · RESOLVED
+`StateFolder` mapped `ROLLBACK_COMPLETED` to `NodeStatus.ROLLED_BACK` while the
+executor specification marks the node `FAILED`. Two parts of one design disagreed
+on a node's terminal state. **Correction:** `FAILED` after rollback.
+
+### G-6 — Rulebook and enforcement had drifted · RESOLVED
+Eight rule classes were specified against seven `type` values in
+`policies.yaml` — one would have been dead code.
+
+**Correction:** seven classes, one per type, plus a guard: `PolicyEngine` throws
+on an unknown `type` at load.
+
+**Rationale for the guard:** policy-as-data depends entirely on the configuration
+being trustworthy. A typo that silently disables a security rule is the worst
+available failure mode — the system reports clean while enforcing nothing. Fail
+loudly at load, never skip quietly.
+
+### G-7 — Approval scope collision produced an infinite loop · RESOLVED
+Node-level approval (`Node.requiresApproval`) and policy-triggered approval
+(severity `REQUIRE_APPROVAL`) both resolved against the same `APPROVAL_GRANTED`
+event. A policy hold re-parked the run on every resume; approving forever would
+never clear it.
+
+**Correction:** approval events carry `{"scope":"NODE"}` or
+`{"scope":"POLICY","ruleId":"..."}`. A policy grant satisfies that rule for the
+remainder of the run.
+
+**Rationale:** approval was modelled as a property of a node, but a policy
+approval is a property of a *node-plus-rule* pair. A real modelling distinction,
+not a coding error.
+
+### G-8 — Bounded retry replayed a cached failure · RESOLVED
+**Found only by live execution.** A retry attempt completed 0.04 seconds after
+the attempt it followed — it had served the identical cached response, so the
+retry was structurally incapable of producing different output.
+
+The unit tests passed. They verified that a retry *occurred*, not that it *could
+differ*. Only the timestamps in a real journal exposed it; after the fix, the
+same retry took 52 seconds — a genuine fresh call.
+
+**Correction:** attempt number threads from `Executor` through `Agent.execute()`
+to the LLM client; `attempt > 1` bypasses the cache. Retries additionally receive
+the prior attempt's `BLOCK` violation messages, making retry corrective rather
+than repetitive.
+
+**Talking point:** the clearest argument for audit-grade observability that this
+build produced. The observability caught what the test suite could not.
+
+### G-9 — Policy rules evaluated the wrong text · RESOLVED
+Content rules scanned `AgentResult.rawOutput` — the raw JSON response, where
+newlines are escaped — so multiline patterns with `(?m)^` anchors could never
+match. `CONV-004` reported "0 of 2 matches" against fully compliant content.
+
+**Correction:** content rules read each in-scope artifact from disk and match per
+file. This also closed an earlier known gap where rule *scope* gated
+applicability while the regex scanned the entire response blob.
+
+### G-10 — Agents were judged against rules they were never told · RESOLVED
+`CONV-004` blocked generated tests for a naming convention that appeared in
+`policies.yaml` but in no agent prompt. The governance layer enforced a standard
+the agents had no way to satisfy.
+
+**Correction:** agent prompts state the conventions they will be judged against
+and name the enforcing rule. Visible in the brownfield journal, where
+`test-decision-0`'s rationale cites CONV-004 by id.
+
+### G-11 — Write-path containment governed location, not consequence · RESOLVED
+**Severity: high. This one broke the repository build.**
+
+`CHG-002` permitted agents to write anywhere under `target-app/`, including
+`target-app/src/` — a compiled Gradle source tree. The `TestAgent` generates
+tests from the *design*, not from what the `ImplementationAgent` actually
+produced, so a run emitted tests referencing classes that were never generated.
+`target-app` stopped compiling: 172 errors, manual recovery required.
+
+`CHG-002` passed on every one of those runs. It was enforced, correctly, against
+the wrong property.
+
+**Correction:** agents write only to `generated/`, outside the Gradle build.
+`CHG-002`'s pattern is `^(?!generated/).*` and its `appliesTo` covers all five
+agent types. Verified by an integration test against the real `policies.yaml`
+that reproduces the incident.
+
+**Disclosed consequence:** because `generated/` is not a compiled module,
+generated code is neither compiled nor coverage-measured during a run. A
+promotion step is the correct fix and is the top item in `docs/TESTING.md` §5.
+
+### G-12 — Unscoped output namespace caused silent data loss · RESOLVED
+After containment, all runs still wrote into one `generated/` namespace. Later
+runs overwrote earlier ones with no error and no event. A forensic audit against
+the journals and response cache established that three artifacts were destroyed
+on disk:
+
+| Path | Content lost | Overwritten by |
+| --- | --- | --- |
+| `architecture/component-design.md` | greenfield architecture | brownfield impact-analysis |
+| `README.md` | greenfield release, then brownfield release | ambiguous release |
+| `RELEASE_CHECKLIST.md` | greenfield release, then brownfield release | ambiguous release |
+
+They survive only because the response cache is committed.
+
+**Correction:** output is scoped per run — `generated/<runId>/` mirrors
+`runs/<runId>/run.jsonl`. Run id threads from `Executor` through
+`Agent.execute()` rather than being re-derived.
+
+**Talking point:** the system was auditable enough to prove what it had lost. The
+journals recorded `NODE_PASSED` with a `contentHash` for artifacts no longer
+present at the recorded path — which is exactly how the loss was detected.
+
+### G-13 — Provenance audit of 35 misplaced artifacts · RESOLVED
+Reorganizing required determining which run produced each of 35 files. Guessing
+was not acceptable, so attribution used three ordered methods:
+
+1. **Exact hash** — sha256 against `NODE_PASSED.contentHash`. Definitive.
+   Resolved 9 files.
+2. **Cache sibling** — `NODE_PASSED` records one artifact per node but agents
+   emit up to two; the second was recovered by locating its content inside the
+   same cached response as an already hash-confirmed artifact. Resolved 17.
+3. **Unresolved** — 9 files matched nothing and were moved to
+   `generated/unattributed/`, not deleted and not guessed.
+
+All relocations used `git mv`, so history records renames.
+
+**Talking point:** this audit was only possible because every artifact was
+content-hashed at the moment it was written. Without `contentHash` in the
+journal, 35 files would have been sorted by filename and intuition.
+
+---
+
+### What these defects have in common
+
+Ten of the thirteen were caught by a **consistency check between two artifacts** —
+the design doc against the compiler, the rulebook against the enforcement code,
+the stated thesis against the implementation, the journal against the filesystem.
+
+Four share one shape: **a control that was declared but not enforced.** A coverage
+rule with nothing measuring it (E-4). A policy engine nothing invoked (G-4). A
+state reconstruction that did not reconstruct (G-3). A retry that replayed a
+cached failure (G-8).
+
+G-11 is the variant worth separating, because it inverts the pattern. `CHG-002`
+*was* enforced, correctly, on every run — and permitted the exact failure it was
+named for, because it governed location rather than consequence. **An enforced
+control aimed at the wrong property is as useless as an unenforced one, and
+considerably more reassuring.**
+
+Together:
+
+> An AI-assisted SDLC does not fail because agents write bad code. Gates catch bad
+> code, and did so repeatedly here. It fails because the governance layer claims
+> enforcement it does not perform, or performs enforcement against the wrong
+> property — and both failures are invisible until audited.
+
+That is the argument for building the audit trail first. Every defect above was
+found by reading evidence the system produced about itself.
+
+---
+
 ## F. Open items before submission
 
 - [x] E-4 — Jacoco wired; CONV-005 is now a measurable BLOCK gate

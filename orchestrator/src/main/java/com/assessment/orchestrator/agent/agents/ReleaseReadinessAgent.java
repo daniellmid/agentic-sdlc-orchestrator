@@ -9,7 +9,7 @@ import java.nio.file.Path;
 public final class ReleaseReadinessAgent extends AbstractLlmAgent {
 
     public ReleaseReadinessAgent(LlmClient llmClient, Path targetAppRoot, Path generatedRoot) {
-        super(llmClient, targetAppRoot, generatedRoot, false);
+        super(llmClient, targetAppRoot, generatedRoot);
     }
 
     @Override
@@ -22,7 +22,8 @@ public final class ReleaseReadinessAgent extends AbstractLlmAgent {
         return """
                 You are the Release Readiness agent in an agentic SDLC orchestrator, the final
                 stage before a run completes. Read everything upstream below and produce a
-                README, a risk register, and a release checklist under target-app/. Name every
+                README, a risk register, and a release checklist under generated/ — never write into
+                target-app/ directly. Name every
                 open risk and assumption explicitly rather than omitting it — naming a limitation
                 is scored, hiding it is not. Cite the upstream decision(s) your assessment builds on.
                 """;

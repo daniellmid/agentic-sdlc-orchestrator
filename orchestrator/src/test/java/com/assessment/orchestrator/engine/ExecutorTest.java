@@ -76,7 +76,8 @@ class ExecutorTest {
             }
 
             @Override
-            public AgentResult execute(Node node, RunContext ctx, int attempt, List<String> priorViolationMessages) {
+            public AgentResult execute(Node node, RunContext ctx, int attempt, List<String> priorViolationMessages,
+                                        String runId) {
                 return behavior.apply(node, ctx);
             }
         };
@@ -410,6 +411,37 @@ class ExecutorTest {
         Dag dag = new Dag("s", Map.of("a", node("a", Set.of(), List.of(), List.of(), 1)));
 
         WorkflowRun run = runWithFreshJournal(dag, Map.of(AgentType.IMPLEMENTATION, agent), Map.of(), policyEngine);
+
+        assertEquals(1, calls.get());
+        assertEquals(NodeStatus.FAILED, run.executions().get("a").status());
+
+        List<AuditEvent> events = new JournalReader(tempDir.resolve("run.jsonl")).readAll();
+        assertTrue(events.stream().anyMatch(e -> e.type() == EventType.POLICY_VIOLATION
+                && e.detail() != null && e.detail().contains("CHG-002")));
+    }
+
+    @Test
+    void run_whenRequirementsAgentArtifactPathIsOutsideGenerated_failsNodeViaPolicyBlock() throws IOException {
+        // CHG-002 must cover doc-writing agents too, not just IMPLEMENTATION/TEST —
+        // Requirements/Architecture/ReleaseReadiness used to write into target-app/
+        // directly; they now must be contained to generated/<runId>/ exactly like
+        // the other three.
+        Path generatedRoot = tempDir.resolve("generated");
+        PolicyEngine policyEngine = PolicyEngine.loadFromYaml(
+                Path.of("src", "main", "resources", "policies.yaml"), generatedRoot);
+        AtomicInteger calls = new AtomicInteger();
+        Agent agent = agent((node, ctx) -> {
+            calls.incrementAndGet();
+            return new AgentResult(true,
+                    List.of(new Artifact("a", "code", "target-app/docs/requirements.md", "hash")),
+                    List.of(), List.of(), "rawOutput is irrelevant now");
+        });
+        Node requirementsNode = new Node("a", AgentType.REQUIREMENTS, Set.of(), List.of(), List.of(),
+                new RetryPolicy(1, 0L, true), false, ImpactLevel.LOW);
+        Dag dag = new Dag("s", Map.of("a", requirementsNode));
+
+        WorkflowRun run =
+                runWithFreshJournal(dag, Map.of(AgentType.REQUIREMENTS, agent), Map.of(), policyEngine);
 
         assertEquals(1, calls.get());
         assertEquals(NodeStatus.FAILED, run.executions().get("a").status());
