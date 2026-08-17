@@ -2,19 +2,13 @@ openapi: 3.0.3
 info:
   title: URL Shortener API
   version: 1.0.0
-  description: API specification for URL shortener service (DRAFT - pending requirement clarification)
+  description: Service for shortening URLs and tracking redirects
 
 paths:
   /api/shorten:
     post:
       summary: Shorten a URL
-      description: |
-        Creates a shortened version of the provided URL.
-        
-        AMBIGUITIES:
-        - Short code generation strategy undefined
-        - Duplicate URL handling undefined
-        - URL validation rules undefined
+      operationId: shortenUrl
       requestBody:
         required: true
         content:
@@ -27,13 +21,11 @@ paths:
                 url:
                   type: string
                   format: uri
-                  example: "https://example.com/very/long/path"
-                customAlias:
-                  type: string
-                  description: "Optional custom short code (ASSUMPTION: may not be supported)"
+                  maxLength: 2048
+                  example: "https://www.example.com/very/long/path"
       responses:
-        '200':
-          description: URL successfully shortened
+        '201':
+          description: Short URL created
           content:
             application/json:
               schema:
@@ -41,35 +33,37 @@ paths:
                 properties:
                   shortCode:
                     type: string
-                    example: "abc123"
+                    pattern: '^[a-zA-Z0-9]{6}$'
+                    example: "aBc12X"
                   shortUrl:
                     type: string
-                    example: "http://localhost:8080/abc123"
-                  originalUrl:
+                    format: uri
+                    example: "http://localhost:8080/aBc12X"
+                  longUrl:
                     type: string
-                    example: "https://example.com/very/long/path"
+                    format: uri
+                    example: "https://www.example.com/very/long/path"
         '400':
-          description: Invalid URL format
+          description: Invalid URL
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /{shortCode}:
     get:
-      summary: Redirect to original URL
-      description: |
-        Redirects to the original URL associated with the short code.
-        
-        AMBIGUITIES:
-        - Redirect type (301 vs 302) undefined
-        - Access tracking requirements undefined
+      summary: Redirect to long URL
+      operationId: redirect
       parameters:
         - name: shortCode
           in: path
           required: true
           schema:
             type: string
-          example: "abc123"
+            pattern: '^[a-zA-Z0-9]{6}$'
       responses:
         '302':
-          description: Temporary redirect to original URL (ASSUMPTION)
+          description: Temporary redirect to long URL
           headers:
             Location:
               schema:
@@ -77,27 +71,25 @@ paths:
                 format: uri
         '404':
           description: Short code not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /api/stats/{shortCode}:
     get:
-      summary: Get statistics for a shortened URL
-      description: |
-        Returns usage statistics for the specified short code.
-        
-        AMBIGUITIES:
-        - Which metrics to include undefined
-        - Authorization requirements undefined
-        - Historical data depth undefined
+      summary: Get statistics for a short code
+      operationId: getStats
       parameters:
         - name: shortCode
           in: path
           required: true
           schema:
             type: string
-          example: "abc123"
+            pattern: '^[a-zA-Z0-9]{6}$'
       responses:
         '200':
-          description: Statistics retrieved successfully
+          description: Statistics retrieved
           content:
             application/json:
               schema:
@@ -105,17 +97,34 @@ paths:
                 properties:
                   shortCode:
                     type: string
-                  originalUrl:
+                    example: "aBc12X"
+                  longUrl:
                     type: string
-                  accessCount:
+                    format: uri
+                    example: "https://www.example.com/very/long/path"
+                  clickCount:
                     type: integer
-                    description: "ASSUMPTION: track redirect count"
+                    format: int64
+                    example: 42
                   createdAt:
                     type: string
                     format: date-time
-                  lastAccessedAt:
-                    type: string
-                    format: date-time
-                    nullable: true
+                    example: "2024-01-15T10:30:00Z"
         '404':
           description: Short code not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+components:
+  schemas:
+    Error:
+      type: object
+      properties:
+        message:
+          type: string
+          example: "Invalid URL format"
+        timestamp:
+          type: string
+          format: date-time

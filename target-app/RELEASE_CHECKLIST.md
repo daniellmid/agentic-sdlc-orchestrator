@@ -1,118 +1,95 @@
 # Release Checklist
 
-## Pre-Deployment Verification
+## Pre-Release Verification
 
 ### Code Quality
-- [ ] All unit tests passing (`./gradlew test`)
-- [ ] Integration tests executed successfully
-- [ ] Code coverage meets threshold (verify with Jacoco report)
-- [ ] No critical SonarQube/linting violations
-- [ ] Dependencies scanned for known vulnerabilities (OWASP Dependency-Check)
+- [ ] All unit tests pass (`./gradlew test`)
+- [ ] Integration tests verify end-to-end flows (shorten → redirect → stats)
+- [ ] Code coverage ≥80% for service and repository layers
+- [ ] No compiler warnings or deprecation notices
+- [ ] Static analysis clean (SpotBugs, PMD, Checkstyle)
 
-### Configuration Review
-- [ ] H2 database path configured correctly (`./data/urlshortener.mv.db`)
-- [ ] H2 AUTO_SERVER mode enabled for concurrent access
-- [ ] Application properties reviewed for production settings
-- [ ] Logging levels appropriate (INFO/WARN for production)
-- [ ] CORS configuration reviewed if API accessed from browser
-
-### Data Validation
-- [ ] URL validation regex tested with edge cases
-- [ ] 2048-character URL length limit verified
-- [ ] Protocol enforcement (http/https) tested
-- [ ] Short code uniqueness constraint verified in schema
+### Functional Requirements (from requirements-decision-*)
+- [ ] POST /api/shorten creates 6-char alphanumeric codes (requirements-decision-3)
+- [ ] Same long URL generates NEW codes each time (requirements-decision-2)
+- [ ] GET /{shortCode} returns 302 redirect (requirements-decision-1)
+- [ ] GET /api/stats returns clickCount and createdAt (requirements-decision-0)
+- [ ] Click tracking atomically increments on redirect (architecture-decision-2)
+- [ ] Short code collision retry works (max 5 attempts) (requirements-decision-4)
 
 ### API Contract
-- [ ] All endpoints return correct HTTP status codes:
-  - [ ] POST `/api/shorten` returns 201
-  - [ ] GET `/{shortCode}` returns 302
-  - [ ] GET `/api/stats/{shortCode}` returns 200
-  - [ ] Invalid requests return 400
-  - [ ] Not found cases return 404
-- [ ] JSON response schemas validated
-- [ ] Error response format consistent
+- [ ] OpenAPI/Swagger spec matches implementation
+- [ ] HTTP status codes match architecture-decision-5:
+  - POST /api/shorten: 201 Created, 400 Bad Request
+  - GET /{shortCode}: 302 Found, 404 Not Found
+  - GET /api/stats/{shortCode}: 200 OK, 404 Not Found
+- [ ] URL validation enforces http/https and 2048 char limit (architecture-decision-3)
 
-### Functional Testing
-- [ ] Short code generation produces 6-character alphanumeric codes
-- [ ] Collision detection and retry logic validated
-- [ ] Redirect captures User-Agent and Referer headers
-- [ ] Statistics accurately reflect redirect events
-- [ ] Timestamp fields populated correctly (createdAt, lastAccessedAt)
+### Database
+- [ ] H2 schema auto-created with correct constraints (implementation-decision-0)
+- [ ] Unique index on short_code exists and enforced
+- [ ] Click increment query tested under concurrent load (implementation-decision-1)
+- [ ] UrlMapping entity immutability verified (implementation-decision-2)
 
-### Performance & Scale
-- [ ] Short code generation tested under concurrent load
-- [ ] Database connection pooling configured
-- [ ] Query performance acceptable (index on shortCode verified)
-- [ ] Memory usage profiled under load
-- [ ] No resource leaks detected
-
-### Security
-- [ ] URL validation prevents injection attacks
-- [ ] No sensitive data logged
+### Configuration
+- [ ] application.properties/yml configured for target environment
 - [ ] H2 console disabled in production profile
-- [ ] Exception messages don't expose internal details
-- [ ] HTTPS enforced for production deployment (infrastructure)
+- [ ] Logging level appropriate (INFO for prod, DEBUG for dev)
+- [ ] Server port configured (default 8080)
+
+## Known Limitations to Document
+
+### Critical (Must Communicate)
+- [ ] **Data Loss on Restart**: H2 in-memory DB loses all data when service stops
+- [ ] **No Authentication**: All endpoints publicly accessible without auth
+- [ ] **No Rate Limiting**: Service vulnerable to spam/abuse
+- [ ] **Single Instance Only**: No coordination for distributed deployment
+
+### Important (Should Communicate)
+- [ ] **No Expiration**: Short codes never expire or get recycled
+- [ ] **No Custom Codes**: Users cannot choose their own short codes
+- [ ] **No Deletion API**: Cannot remove or update existing mappings
+- [ ] **No URL Sanitization**: Does not filter malicious/phishing URLs
+- [ ] **Case Sensitivity**: Short codes are case-sensitive (abc123 ≠ ABC123)
+
+### Minor (Nice to Document)
+- [ ] **No Analytics**: Only basic click count tracked
+- [ ] **No URL Normalization**: Trailing slashes treated as different URLs
+- [ ] **Collision Failure**: 5-retry limit may fail under extreme load (1 in 10^9 probability)
 
 ## Deployment
 
-### Build Artifact
-- [ ] JAR built with production profile: `./gradlew bootJar`
-- [ ] Artifact size reasonable (~50MB for Spring Boot app)
-- [ ] JAR manifest contains correct version information
+### Build Artifacts
+- [ ] JAR built successfully (`./gradlew bootJar`)
+- [ ] JAR size reasonable (<50MB)
+- [ ] Manifest includes correct main class
 
-### Environment Setup
-- [ ] Java 17 runtime available on target environment
-- [ ] File system permissions allow database file creation
-- [ ] Port 8080 available (or configured alternative)
-- [ ] Adequate disk space for database growth
+### Runtime Environment
+- [ ] Java 17 runtime available on target system
+- [ ] Sufficient memory allocated (recommend ≥512MB heap)
+- [ ] Port 8080 available or server.port configured
 
-### Deployment Execution
-- [ ] Backup existing database file (if applicable)
-- [ ] Deploy JAR to target environment
-- [ ] Start application: `java -jar urlshortener.jar`
-- [ ] Verify application startup in logs
-- [ ] Health check endpoint responding (if implemented)
-
-### Post-Deployment Validation
-- [ ] Smoke test: Create short URL via POST `/api/shorten`
-- [ ] Smoke test: Redirect via GET `/{shortCode}` works
-- [ ] Smoke test: Retrieve statistics via GET `/api/stats/{shortCode}`
-- [ ] Database file created/updated in expected location
-- [ ] No errors in application logs
-- [ ] Response times acceptable (<200ms for redirect)
-
-## Post-Release Monitoring
-
-### Immediate (First 24 Hours)
-- [ ] Monitor error rates in logs
-- [ ] Verify database file size growth is reasonable
-- [ ] Check for any 500 errors or exceptions
-- [ ] Confirm redirect latency meets expectations
-- [ ] Validate short code uniqueness maintained
-
-### Ongoing
-- [ ] Establish baseline metrics (requests/sec, latency percentiles)
-- [ ] Monitor database disk usage
-- [ ] Review logs for validation failures (potential attack patterns)
-- [ ] Track short code generation collision rate
-- [ ] Plan for database migration if H2 limitations encountered
+### Smoke Tests (Post-Deployment)
+- [ ] Service starts without errors
+- [ ] Health endpoint responds (if implemented)
+- [ ] POST /api/shorten creates short URL
+- [ ] GET /{shortCode} redirects correctly
+- [ ] GET /api/stats returns valid data
+- [ ] Click count increments on each redirect
 
 ## Rollback Plan
+- [ ] Previous JAR version available
+- [ ] Rollback procedure documented
+- [ ] Data migration plan (N/A for H2 in-memory)
 
-- [ ] Previous JAR version retained
-- [ ] Database backup available
-- [ ] Rollback procedure documented:
-  1. Stop current application
-  2. Restore previous JAR
-  3. Restore database backup (if schema changed)
-  4. Restart application
-  5. Verify rollback successful
+## Post-Release Monitoring
+- [ ] Application logs monitored for errors
+- [ ] Response time metrics tracked
+- [ ] 4xx/5xx error rates monitored
+- [ ] Database connection pool health checked
 
-## Known Limitations (Document in Release Notes)
-
-- H2 database not recommended for high-concurrency production use
-- No short code expiration/TTL mechanism
-- No rate limiting implemented
-- No authentication/authorization
-- No URL blacklist/malware checking
-- Redirect tracking stores unbounded events (no retention policy)
+## Sign-Off
+- [ ] Tech Lead approval
+- [ ] QA sign-off on test results
+- [ ] Product Owner acceptance of limitations
+- [ ] Operations team notified of deployment

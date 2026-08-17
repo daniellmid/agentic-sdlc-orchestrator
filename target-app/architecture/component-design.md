@@ -1,58 +1,96 @@
 # Component Design
 
-## Overview
-Layered architecture with REST controllers, service layer, and JPA persistence.
+## System Architecture
 
-## Components
+```
+┌─────────────┐
+│   Client    │
+└──────┬──────┘
+       │ HTTP/JSON
+       ▼
+┌─────────────────────────────────┐
+│      Controller Layer           │
+│  - UrlShortenerController       │
+│  - RedirectController           │
+│  - StatsController              │
+└────────┬────────────────────────┘
+         │
+         ▼
+┌─────────────────────────────────┐
+│      Service Layer              │
+│  - UrlShortenerService          │
+│    • generateShortCode()        │
+│    • shortenUrl()               │
+│    • resolveShortCode()         │
+│    • recordClick()              │
+│    • getStats()                 │
+└────────┬────────────────────────┘
+         │
+         ▼
+┌─────────────────────────────────┐
+│   Repository Layer              │
+│  - UrlMappingRepository         │
+│    (Spring Data JPA)            │
+└────────┬────────────────────────┘
+         │
+         ▼
+┌─────────────────────────────────┐
+│      H2 Database                │
+│  Table: url_mappings            │
+│    - id (PK)                    │
+│    - short_code (UNIQUE INDEX)  │
+│    - long_url                   │
+│    - click_count                │
+│    - created_at                 │
+└─────────────────────────────────┘
+```
 
-### 1. REST Layer
-- **ShortenController**: Handles POST /api/shorten
-- **RedirectController**: Handles GET /{shortCode}
-- **StatsController**: Handles GET /api/stats/{shortCode}
+## Component Responsibilities
 
-### 2. Service Layer
+### Controller Layer
+- **UrlShortenerController**: POST /api/shorten - validates input, delegates to service
+- **RedirectController**: GET /{shortCode} - resolves code, returns 302 redirect
+- **StatsController**: GET /api/stats/{shortCode} - retrieves usage statistics
+
+### Service Layer
 - **UrlShortenerService**: Core business logic
-  - generateShortCode(): Creates unique 6-character alphanumeric codes
-  - shortenUrl(originalUrl): Idempotent - returns existing code if URL already shortened
-  - resolveShortCode(shortCode): Retrieves original URL and increments click count
-  - getStats(shortCode): Returns statistics
+  - Generate random 6-char alphanumeric codes
+  - Retry on collision (up to 5 attempts)
+  - Validate URL format (http/https schemes)
+  - Persist mappings with timestamp
+  - Increment click count atomically
 
-### 3. Persistence Layer
-- **UrlMappingRepository**: Spring Data JPA repository
-- **UrlMapping Entity**: 
-  - id (Long, PK)
-  - shortCode (String, unique index)
-  - originalUrl (String, index for idempotent lookup)
-  - clickCount (Long, default 0)
-  - createdAt (Timestamp)
-  - lastAccessedAt (Timestamp, nullable)
+### Repository Layer
+- **UrlMappingRepository**: Spring Data JPA interface
+  - findByShortCode(String): Optional<UrlMapping>
+  - Atomic increment for click tracking
 
-### 4. Exception Handling
-- **GlobalExceptionHandler**: Centralized error handling
-- **ShortCodeNotFoundException**: Custom exception for 404 scenarios
+### Domain Model
+- **UrlMapping** (JPA Entity)
+  - Long id (auto-generated)
+  - String shortCode (unique, indexed)
+  - String longUrl (max 2048 chars)
+  - Long clickCount (default 0)
+  - LocalDateTime createdAt
 
 ## Data Flow
 
 ### Shorten Flow
-1. Controller receives POST with {"url": "..."}
-2. Service checks if URL exists (idempotent behavior)
-3. If new: generate short code, persist mapping
-4. Return {"shortCode": "...", "shortUrl": "http://host/{code}", "originalUrl": "..."}
+1. POST /api/shorten with {"url": "..."}
+2. Validate URL format
+3. Generate random 6-char code
+4. Check uniqueness, retry if collision
+5. Persist UrlMapping with clickCount=0
+6. Return {shortCode, shortUrl, longUrl}
 
 ### Redirect Flow
-1. Controller receives GET /{shortCode}
-2. Service retrieves mapping, increments clickCount, updates lastAccessedAt
-3. Controller returns 302 with Location header
-4. If not found: throw ShortCodeNotFoundException -> 404
+1. GET /{shortCode}
+2. Lookup UrlMapping by shortCode
+3. If found: increment clickCount, return 302 with Location header
+4. If not found: return 404
 
 ### Stats Flow
-1. Controller receives GET /api/stats/{shortCode}
-2. Service retrieves mapping
-3. Return {"shortCode": "...", "originalUrl": "...", "clickCount": N, "createdAt": "...", "lastAccessedAt": "..."}
-
-## Technology Choices
-- Spring Boot Starter Web: REST endpoints
-- Spring Boot Starter Data JPA: Persistence
-- H2 Database: In-memory storage
-- Lombok: Reduce boilerplate
-- Bean Validation: Input validation
+1. GET /api/stats/{shortCode}
+2. Lookup UrlMapping by shortCode
+3. Return {shortCode, longUrl, clickCount, createdAt}
+4. If not found: return 404
