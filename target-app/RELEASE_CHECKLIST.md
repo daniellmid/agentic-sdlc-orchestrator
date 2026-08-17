@@ -1,134 +1,90 @@
-# Release Readiness Checklist
+# Release Checklist - URL Shortener v0.1.0
 
-## Pre-Deployment Validation
+## Pre-Release Verification
 
-### Database Migration (CRITICAL)
-- [ ] **Replace H2 with production database**  
-  Risk: Data loss on restart (H2 in-memory)  
-  Action: Configure PostgreSQL/MySQL with persistent volume
+### Code Quality
+- [ ] All unit tests pass (`./gradlew test`)
+- [ ] No compiler warnings in `./gradlew build`
+- [ ] SonarQube/static analysis run (if tooling available)
 
-- [ ] **Verify UNIQUE constraint on `alias` column**  
-  Derived from: requirements-decision-0, implementation-decision-3  
-  Test: Attempt duplicate alias insertion, expect constraint violation
-
-- [ ] **Confirm case-insensitive collation**  
-  Derived from: architecture-decision-0  
-  Test: Insert 'TestAlias', query 'testalias' → should match  
-  PostgreSQL: Use `CITEXT` type or `LOWER(alias)` index  
-  MySQL: Use `utf8mb4_unicode_ci` collation
-
-- [ ] **Add index on `expires_at` column**  
-  Derived from: requirements-decision-4  
-  Query: `CREATE INDEX idx_expires_at ON shortened_url(expires_at);`
+### Critical Bug Resolution
+- [ ] **BLOCKER:** Cache consistency bug documented in risk register
+  - [ ] Decision: Ship with known limitation OR fix before release
+  - [ ] If shipping: Customer communication drafted explaining access count staleness
+  - [ ] If fixing: Refactor `incrementAccessCount` outside `@Cacheable` boundary
 
 ### Configuration Review
+- [ ] `application.yml` reviewed for environment-specific overrides
+- [ ] Caffeine cache spec validated: `maximumSize=10000,expireAfterWrite=3600s`
+- [ ] HikariCP pool size appropriate for deployment size (current: 10)
+- [ ] H2 database acknowledged as non-production (in-memory only)
 
-- [ ] **Set production database connection pool**  
-  Min size: 5, Max size: 20 (baseline; tune under load)  
-  Timeout: 30s connection, 5s statement
+### Database Schema
+- [ ] Flyway/Liquibase migration scripts present (if applicable)
+- [ ] Unique index on `url_mapping.short_code` verified in schema DDL
+- [ ] H2 console disabled in production profile (`spring.h2.console.enabled=false`)
 
-- [ ] **Configure transaction timeout**  
-  Default: 30s for `@Transactional` methods  
-  Risk: Unbounded retries in `generateRandomAlias()` lock DB connections
+### Performance Validation (HIGH RISK - No Baselines)
+- [ ] **WARNING:** No load test results available
+  - [ ] Decision: Proceed with monitoring plan OR conduct pre-release load test
+- [ ] Cache hit ratio target defined (recommendation: >70% for read-heavy workload)
+- [ ] p95 latency target defined for GET /{shortCode} (recommendation: <50ms)
 
-- [ ] **Disable H2 console in production**  
-  Property: `spring.h2.console.enabled=false`
+### Deployment Constraints
+- [ ] **CRITICAL:** Single-instance deployment confirmed (Caffeine in-process cache)
+- [ ] Horizontal scaling blocked until distributed cache implemented
+- [ ] Restart procedure documented (data loss expected with H2)
 
-- [ ] **Enable HTTPS for OpenAPI spec**  
-  Derived from: architecture-decision-0  
-  Update: `servers[].url` in OpenAPI YAML to production domain
-
-### Risk Mitigation
-
-- [ ] **Load test alias generation under concurrency**  
-  Scenario: 100 concurrent requests creating random aliases  
-  Success criteria: <1% HTTP 500 errors, <500ms p99 latency  
-  Known gap: No distributed lock (see README limitations #2)
-
-- [ ] **Verify expiration timestamp handling across timezones**  
-  Derived from: implementation-decision-1  
-  Test: Create link with `expiresAt=2025-06-01T00:00:00Z`, redirect at `2025-06-01T00:00:01Z` → expect HTTP 410  
-  Risk: Clock skew between app servers (limitation #7)
-
-- [ ] **Test mixed-case alias redirect**  
-  Derived from: architecture-decision-0  
-  Scenario: Create `/abc`, access `/ABC`, `/aBc` → all resolve to same URL
-
-- [ ] **Simulate UUID collision storm**  
-  Test: Mock `UUID.randomUUID()` to return repeating 8-char prefixes  
-  Expected: HTTP 500 after 10 attempts (implementation-decision-3)  
-  Mitigation: Monitor collision rate metric (not yet implemented)
-
-### Security & Compliance
-
-- [ ] **Validate SSRF protection in original URL**  
-  Risk: Users input `http://169.254.169.254/...` (AWS metadata)  
-  Gap: No URL validation implemented (out of scope for this iteration)  
-  Recommendation: Add allowlist/denylist for redirect targets
-
-- [ ] **Rate limit alias creation endpoint**  
-  Risk: Alias space exhaustion attack (limitation #6)  
-  Baseline: 10 requests/minute per IP
-
-- [ ] **Log sensitive data handling**  
-  Confirm: `original_url` not logged in plain text  
-  Compliance: GDPR Article 32 (if storing user-identifiable URLs)
+### Security
+- [ ] Input validation on `originalUrl` confirmed (null/empty check present)
+- [ ] No sensitive data logged in exception messages
+- [ ] SQL injection risk mitigated (Spring Data JPA parameterized queries)
 
 ### Monitoring & Observability
-
-- [ ] **Enable metrics for:**  
-  - Alias generation attempts (counter: `alias.generation.attempts`)  
-  - Collision retries (histogram: `alias.generation.collisions`)  
-  - Expiration check outcomes (counter: `redirect.expired` vs. `redirect.success`)  
-  - Redirect latency (histogram: `redirect.duration`)
-
-- [ ] **Configure alerting thresholds:**  
-  - Alias generation failure rate >0.1% → page  
-  - p99 redirect latency >200ms → warn  
-  - DB connection pool exhaustion → page
-
-- [ ] **Structured logging validation**  
-  Derived from: implementation-decision-2  
-  Confirm: HTTP 410 responses log `expiredAt` timestamp  
-
-### Regression Testing
-
-- [ ] **Run full integration test suite**  
-  Coverage gaps (from README): No concurrency or clock skew tests  
-
-- [ ] **Backward compatibility check**  
-  Derived from: requirements-decision-2  
-  Verify: Existing shortened URLs (pre-expiration feature) still resolve  
-  Test: Query rows where `expires_at IS NULL` → should redirect successfully
+- [ ] Application logs configured (SLF4J/Logback)
+- [ ] Health check endpoint enabled (`/actuator/health`)
+- [ ] Metrics endpoint enabled (`/actuator/metrics`)
+- [ ] Alerting rules defined:
+  - [ ] Cache eviction rate spike (suggests capacity breach)
+  - [ ] Short code collision exceptions (suggests hash weakness)
+  - [ ] Database connection pool exhaustion
 
 ### Documentation
+- [ ] README.md reviewed for accuracy (deployment steps, limitations)
+- [ ] API documentation available (Swagger/OpenAPI if implemented)
+- [ ] Known limitations communicated to stakeholders:
+  - [ ] Access count staleness (cache bug)
+  - [ ] Single-instance constraint
+  - [ ] H2 data non-persistence
+  - [ ] Manual collision retry required
 
-- [ ] **Update API documentation with production URL**  
-- [ ] **Document expiration cleanup policy**  
-  Open question: When/how to purge expired links (requirements-decision-1 deferred)
+### Rollback Plan
+- [ ] Previous version artifact retained
+- [ ] Rollback procedure documented
+- [ ] Database migration rollback tested (if schema changes present)
 
-- [ ] **Publish risk register** (see RISK_REGISTER.md if created)
+## Post-Release Monitoring (First 24 Hours)
 
-## Go/No-Go Criteria
+- [ ] Monitor cache hit ratio via `/actuator/metrics/cache.gets?tag=result:hit`
+- [ ] Track collision rate via exception logs (grep "Short code collision")
+- [ ] Verify access count increment behavior on cached vs. uncached requests
+- [ ] Confirm memory usage stable under load (heap <80% with cache at capacity)
 
-**BLOCKING (must resolve before release):**
-1. H2 database replaced with persistent store
-2. Case-insensitive uniqueness verified on production DB
-3. HTTPS enabled for API endpoints
+## Release Decision Matrix
 
-**HIGH (resolve within 1 sprint post-release):**
-4. Rate limiting implemented
-5. Expiration cleanup job scheduled
-6. Collision rate monitoring added
+| Risk | Severity | Mitigation | Go/No-Go |
+|------|----------|------------|----------|
+| Cache consistency bug | HIGH | Document limitation + monitoring | CONDITIONAL |
+| No load testing | HIGH | Post-deployment monitoring plan | CONDITIONAL |
+| H2 non-persistence | MEDIUM | Stakeholder acceptance required | CONDITIONAL |
+| Single-instance only | MEDIUM | Document scaling limitation | GO |
+| Collision retry manual | LOW | Operational runbook | GO |
 
-**MEDIUM (technical debt):**
-7. Distributed alias generation lock
-8. SSRF protection in URL validation
-9. Clock skew mitigation (NTP sync verification)
+**Final Approval Required From:**
+- [ ] Engineering Lead (technical risk acceptance)
+- [ ] Product Owner (functional limitation acceptance)
+- [ ] Operations Team (monitoring/runbook readiness)
 
 ---
 
-**Sign-off Required:**
-- [ ] Engineering Lead (database migration verified)
-- [ ] SRE (monitoring/alerting configured)
-- [ ] Security (rate limiting + SSRF assessment)
+**Release Recommendation:** CONDITIONAL GO pending resolution of cache consistency bug and load testing gap. If stakeholders accept documented risks, release is feasible for low-traffic pilot deployment with intensive monitoring.

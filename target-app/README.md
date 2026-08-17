@@ -1,78 +1,103 @@
 # URL Shortener Service - Release Candidate
 
 ## Overview
-Spring Boot 3.x REST service for URL shortening with custom alias and expiration support.
+Spring Boot 3.x URL shortening service with in-process caching optimization.
 
-**Tech Stack:** Java 17, Spring Boot 3.x, Gradle, H2 (in-memory)
+**Stack:** Java 17, Spring Boot 3.x, Gradle, H2, Caffeine Cache
 
-## Key Features
-- Auto-generated 8-char UUIDs or user-defined aliases (alphanumeric + hyphen, max 50 chars)
-- Optional link expiration with absolute timestamps
-- Case-insensitive alias matching with lowercase normalization
-- HTTP 410 Gone for expired links with ISO 8601 timestamp metadata
+## Implemented Features
+- POST /shorten: Create short URL from original URL
+- GET /{shortCode}: Resolve short code to original URL (cached)
+- Access count tracking via @Modifying query
+- Cache-aside pattern for reads (1-hour TTL, 10K entry cap)
+- Unique index on short_code column
 
-## Critical Implementation Decisions
+## Architecture Highlights
 
-### Alias Validation (requirements-decision-0, impact-analysis-decision-0)
-- **Normalization:** All aliases converted to lowercase before storage
-- **Allowed characters:** [a-z0-9-]{1,50}
-- **Uniqueness:** DB UNIQUE constraint + case-insensitive pre-check (existsByAliasIgnoreCase)
+### Caching Strategy (architecture-decision-0, architecture-decision-1)
+- **Pattern:** Cache-aside on read path (GET /{shortCode})
+- **Provider:** Caffeine (in-process)
+- **Configuration:** 10,000 max entries, 1-hour expireAfterWrite, LRU eviction
+- **Invalidation:** @CacheEvict on createShortUrl (write-through)
 
-### Expiration Handling (requirements-decision-1, implementation-decision-1)
-- **Storage:** Nullable `expiresAt` column (Instant)
-- **Validation:** In-memory timestamp comparison on redirect: `expiresAt.isBefore(Instant.now())`
-- **Expired links:** Retained in database, return HTTP 410 with JSON body containing expiration timestamp
+### Database Optimizations (architecture-decision-2)
+- Unique index on `url_mapping.short_code`
+- HikariCP connection pool (max size 10)
+- Read-only transaction hints for GET operations
 
-### Auto-Generation Collision Avoidance (implementation-decision-3)
-- **Strategy:** Retry loop (max 10 attempts) with case-insensitive existence check
-- **Alias format:** First 8 chars of UUID v4
-- **Failure mode:** HTTP 500 after 10 collisions (ApplicationException)
-
-## Database Schema (requirements-decision-2)
-```
-Table: shortened_url
-- id (PK, auto-increment)
-- original_url (VARCHAR, NOT NULL)
-- alias (VARCHAR(50), UNIQUE, NOT NULL)
-- expires_at (TIMESTAMP, NULLABLE, INDEXED)
-- created_at (TIMESTAMP, NOT NULL)
-```
-
-## API Contract Highlights (architecture-decision-0, architecture-decision-2)
-- **Path parameters:** Accept mixed-case input (e.g. `/r/MyAlias`), normalize internally
-- **Response bodies:** Omit `expiresAt` field when null (not serialized)
-- **Error responses:** Structured JSON with `errorCode`, `message`, optional `expiredAt`
+### Short Code Generation
+- SHA-256 hash of (originalUrl + System.nanoTime())
+- Base64URL encoding, first 8 characters
+- Collision detection with retry prompt to caller
 
 ## Known Limitations
-1. **H2 in-memory database:** Data lost on restart, unsuitable for production
-2. **No distributed uniqueness:** Race conditions possible under concurrent alias creation
-3. **10-attempt retry cap:** Random alias generation may fail in collision storms (unlikely with 62^8 space)
-4. **No expiration cleanup:** Expired records accumulate indefinitely
-5. **Case-insensitive queries:** Performance depends on DB collation; H2 may require LOWER() function
-6. **No rate limiting:** Vulnerable to alias exhaustion attacks
-7. **Expiration check race:** `Instant.now()` evaluated in-app, not DB; clock skew risk in distributed deployments
+
+### 1. Cache Consistency Bug (CRITICAL)
+**Issue:** `getOriginalUrl` uses `@Cacheable` but also calls `incrementAccessCount` within the cached method. Cache returns stale data on subsequent hits, bypassing access count increment.
+
+**Impact:** Access counts underreported for cached entries (up to 1-hour stale).
+
+**Root Cause:** implementation-decision-0 places cache at service method level; nested repository mutation not executed on cache hit.
+
+### 2. Collision Handling (HIGH)
+**Issue:** Service throws exception on collision, pushing retry logic to caller.
+
+**Gap:** No automated retry, no exponential backoff, no collision rate monitoring.
+
+### 3. In-Process Cache Limitations (MEDIUM)
+**Issue:** Single-instance cache (Caffeine) does not share state across horizontally scaled instances.
+
+**Impact:** 
+- Cache warming required per instance
+- Uneven cache hit rates across replicas
+- No cache coherence in multi-node deployment
+
+**Mitigation Path:** Requires distributed cache (Redis/Memcached) - not in current scope.
+
+### 4. Performance Metrics Gap (MEDIUM)
+**Issue:** No quantified performance targets in requirements (requirements-decision-2, requirements-decision-3).
+
+**Unknown:** Whether 1-hour TTL, 10K entry cap, or read-optimization priority align with actual usage patterns.
+
+### 5. H2 Database Production Readiness (HIGH)
+**Issue:** H2 is in-memory/embedded database; data lost on restart.
+
+**Risk:** Not suitable for production persistence without migration to PostgreSQL/MySQL.
+
+## Deployment Prerequisites
+
+- Java 17 runtime
+- Gradle 7.x+ (build)
+- Minimum 512MB heap (cache overhead ~40MB at capacity)
+- Single-instance deployment only (see limitation #3)
+
+## Configuration
+
+### Application Properties (application.yml)
+```yaml
+spring:
+  cache:
+    caffeine:
+      spec: maximumSize=10000,expireAfterWrite=3600s
+  datasource:
+    hikari:
+      maximum-pool-size: 10
+```
 
 ## Build & Run
 ```bash
-./gradlew bootRun  # Starts on port 8080
-./gradlew test     # Unit + integration tests
+./gradlew clean build
+java -jar build/libs/urlshortener-0.0.1-SNAPSHOT.jar
 ```
 
-## Production Readiness Gaps
-- Replace H2 with PostgreSQL/MySQL (case-insensitive collation: `CITEXT` or `utf8mb4_unicode_ci`)
-- Add scheduled cleanup job for expired links (requirements-decision-1 deferred decision)
-- Implement distributed lock for alias generation (e.g., Redis SETNX)
-- Add observability: metrics for collision rate, expiration hit rate, alias generation latency
-- Configure connection pooling and transaction timeout
+## Testing Gaps
+- No load testing results for cache hit ratio validation
+- No chaos testing for collision rate under concurrent writes
+- No multi-instance deployment testing
 
-## Testing Coverage
-- ✓ Alias normalization (uppercase → lowercase)
-- ✓ Custom alias uniqueness conflict (HTTP 409)
-- ✓ Expiration boundary (just-expired vs. future)
-- ✓ Case-insensitive redirect (`/r/ABC` == `/r/abc`)
-- ✗ Concurrent alias creation race conditions
-- ✗ UUID collision retry exhaustion
-- ✗ Clock skew impact on expiration
-
-## Deployment Checklist
-See RELEASE_CHECKLIST.md
+## Next Steps (Out of Scope)
+1. Fix cache consistency bug (move increment outside @Cacheable boundary)
+2. Implement automated collision retry with jitter
+3. Add performance metrics (cache hit rate, p95 latency)
+4. Evaluate distributed cache for horizontal scaling
+5. Migrate from H2 to production-grade RDBMS
